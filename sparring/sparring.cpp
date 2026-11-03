@@ -394,7 +394,6 @@ static void spawnAll(const State& st, Orders& o) { spawnAll(st, o, notMine(st));
 
 struct Ctx {
     mt19937 rng;
-    bool attack = false;  // --attack: まね bot が ATTACK も使う
 };
 
 // 1. SPAWN しない: MOVE だけで三角形を取りに行く。
@@ -738,195 +737,6 @@ static void styleAddPath(const State& st, Orders& o, Ctx&) {
 }
 
 // ---------------------------------------------------------------------------
-// 13・14. まね bot: Bronze 上位の動き(E-21 レポート 6章の「まね bot 用のルール」)
-// ---------------------------------------------------------------------------
-//  - SPAWN: mimic は持っている三角形をほぼ全部(ターン15まで全部、以降は半分)。
-//           mimic_hold は持っている三角形が7個以下の間だけ全部、8個以上で使わない
-//  - 使った三角形の角からは、すぐユニットを外へ出す(取り直しの回転)
-//  - 三角形の取り方: 3つの角に立つか、2つの角に立って3つ目の角は「隣の家すべて」を押さえる
-//  - 1回の MOVE は1体。余りは1体ずつ、まだ自分のものでない家へ散らす(1軒に2体まで)
-//  - --attack を付けると、相手が3体以上いる隣の家を ATTACK する(リーグ2以上)
-
-struct MimicPlan {
-    const State& st;
-    Orders& o;
-    vector<int> have;        // ターンの終わりに家にいる予定の数(動かさない分 + 向かう分)
-    vector<char> blocked;    // 入らない家(空けたい角)
-    vector<vector<int>> pd;  // blocked を通らない距離 pd[目的地][出発]
-
-    MimicPlan(const State& s, Orders& ord) : st(s), o(ord), have(s.n, 0), blocked(s.n, 0) {}
-
-    void computeDist() {
-        pd.assign(st.n, vector<int>(st.n, INF));
-        for (int c = 0; c < st.n; c++) {
-            auto& d = pd[c];
-            d[c] = 0;
-            queue<int> q;
-            q.push(c);
-            while (!q.empty()) {
-                int u = q.front();
-                q.pop();
-                if (u != c && blocked[u]) continue;
-                for (int v : st.adj[u])
-                    if (d[v] == INF) { d[v] = d[u] + 1; q.push(v); }
-            }
-        }
-    }
-    // 目的地 c へ1歩。blocked な家は通らない(隣の家を直接指定する)
-    int step(int h, int c) const {
-        if (pd[c][h] >= INF) return -1;
-        for (int v : st.adj[h])
-            if (pd[c][v] == pd[c][h] - 1 && (v == c || !blocked[v])) return v;
-        return -1;
-    }
-    int nearestFree(int c) const {
-        int best = -1;
-        for (int h = 0; h < st.n; h++)
-            if (o.freeU[h] > 0 && pd[c][h] < INF && (best < 0 || pd[c][h] < pd[c][best])) best = h;
-        return best;
-    }
-    // 1体を c へ(そのターンの終わりに c にいる予定として数える)
-    bool sendOne(int c) {
-        int h = nearestFree(c);
-        if (h < 0) return false;
-        if (h == c) {
-            o.reserve(h, 1);
-        } else {
-            int v = step(h, c);
-            if (v < 0) return false;
-            o.move(h, v, 1);
-        }
-        have[c]++;
-        return true;
-    }
-    int need(int h) const { return max(1, st.ou[h] + 1); }
-    bool occ(int c) const { return have[c] >= need(c); }
-    bool sur(int c) const {
-        if (st.adj[c].empty()) return false;
-        for (int v : st.adj[c]) if (have[v] < need(v)) return false;
-        return true;
-    }
-    long long fillCost(int h) const {
-        if (blocked[h]) return INF;
-        int d = need(h) - have[h];
-        if (d <= 0) return 0;
-        int f = nearestFree(h);
-        if (f < 0) return INF;
-        return (long long)d * (pd[h][f] + 1);
-    }
-    // 三角形を取る手間と、隣を押さえて取る角(-1 ならすべての角に立つ)
-    long long cost(const Tri& t, int& surK) const {
-        long long oc[3];
-        for (int k = 0; k < 3; k++) oc[k] = (occ(t.c[k]) || sur(t.c[k])) ? 0 : fillCost(t.c[k]);
-        long long best = (oc[0] < INF && oc[1] < INF && oc[2] < INF) ? oc[0] + oc[1] + oc[2] : INF;
-        surK = -1;
-        for (int k = 0; k < 3; k++) {
-            int a = (k + 1) % 3, b = (k + 2) % 3;
-            if (oc[a] >= INF || oc[b] >= INF || oc[k] == 0) continue;
-            long long s = 0;
-            for (int v : st.adj[t.c[k]]) {
-                if (v == t.c[a] || v == t.c[b]) continue;
-                s += fillCost(v);
-                if (s >= INF) break;
-            }
-            if (s >= INF) continue;
-            if (oc[a] + oc[b] + s < best) { best = oc[a] + oc[b] + s; surK = k; }
-        }
-        return best;
-    }
-    void fill(int h) {
-        while (have[h] < need(h))
-            if (!sendOne(h)) break;
-    }
-};
-
-static void styleMimicCommon(const State& st, Orders& o, Ctx& ctx, bool hold) {
-    MimicPlan p(st, o);
-    // (1) ATTACK(--attack の時): 相手が3体以上いる家を、隣の角を持つ三角形で
-    if (ctx.attack) {
-        set<int> hit;
-        for (auto& t : st.myTris()) {
-            int target = -1;
-            for (int h : st.triNeighbors(t))
-                if (st.ou[h] >= 3 && !hit.count(h) && (target < 0 || st.ou[h] > st.ou[target])) target = h;
-            if (target >= 0 && o.attack(t, target)) hit.insert(target);
-        }
-    }
-    // (2) SPAWN
-    auto mine = st.myTris();
-    int owned = mine.size();
-    vector<int> goals = st.opHouses();
-    if (goals.empty()) goals = notMine(st);
-    int k = 0;
-    for (auto& t : mine) {
-        bool use;
-        if (hold) use = owned <= 7;
-        else use = st.turn <= 15 || (k++ % 2 == 0);
-        if (use) o.spawn(t, spawnCornerToward(st, t, goals));
-    }
-    // (3) 使った三角形(今使ったものを含む)の角を空ける
-    for (auto& t : st.tris) {
-        bool used = (t.owner != 0 && !t.meCan) || o.used.count(Orders::key(t));
-        if (!used) continue;
-        int close = 0;
-        for (int c : t.c) if (st.threat(c) > 0) close++;
-        if (close >= 2) continue;  // 相手がすぐ隣にいる角が2つ以上なら空けない
-        for (int c : t.c) p.blocked[c] = 1;
-    }
-    p.computeDist();
-    for (int h = 0; h < st.n; h++) {
-        if (!p.blocked[h] || o.freeU[h] <= 0) continue;
-        vector<int> outs;
-        for (int v : st.adj[h]) if (!p.blocked[v]) outs.push_back(v);
-        for (int i = 0; o.freeU[h] > 0 && !outs.empty(); i++) {
-            int v = outs[i % outs.size()];
-            o.move(h, v, 1);
-            p.have[v]++;
-        }
-    }
-    // (4) 取れる三角形を、手間の小さい順に
-    vector<Tri> targets;
-    for (auto& t : st.tris)
-        if (t.owner != 0 && t.meCan) targets.push_back(t);
-    vector<char> done(targets.size(), 0);
-    while (true) {
-        int bi = -1, bk = -1;
-        long long bc = INF;
-        for (int i = 0; i < (int)targets.size(); i++) {
-            if (done[i]) continue;
-            int sk;
-            long long c = p.cost(targets[i], sk);
-            if (c < bc) { bc = c; bi = i; bk = sk; }
-        }
-        if (bi < 0 || bc >= INF) break;
-        done[bi] = 1;
-        const Tri& t = targets[bi];
-        for (int kk = 0; kk < 3; kk++)
-            if (kk != bk && !p.occ(t.c[kk]) && !p.sur(t.c[kk])) p.fill(t.c[kk]);
-        if (bk >= 0 && !p.sur(t.c[bk]))
-            for (int v : st.adj[t.c[bk]]) p.fill(v);
-    }
-    // (5) 余りは1体ずつ、まだ自分のものでない家へ(1軒に2体まで)
-    for (int h = 0; h < st.n; h++) {
-        while (o.freeU[h] > 0) {
-            int best = -1;
-            for (int x = 0; x < st.n; x++) {
-                if (x == h || p.blocked[x] || st.owners[x] == 0 || p.pd[x][h] >= INF || p.have[x] >= 2) continue;
-                if (best < 0 || make_pair(p.pd[x][h], p.have[x]) < make_pair(p.pd[best][h], p.have[best])) best = x;
-            }
-            if (best < 0) break;
-            int v = p.step(h, best);
-            if (v < 0) break;
-            o.move(h, v, 1);
-            p.have[best]++;
-        }
-    }
-}
-
-static void styleMimic(const State& st, Orders& o, Ctx& ctx) { styleMimicCommon(st, o, ctx, false); }
-static void styleMimicHold(const State& st, Orders& o, Ctx& ctx) { styleMimicCommon(st, o, ctx, true); }
-
-// ---------------------------------------------------------------------------
 // 本体
 // ---------------------------------------------------------------------------
 
@@ -949,19 +759,15 @@ static const StyleDef STYLES[] = {
     {"attack_spam", styleAttackSpam, "[レベル2以上] ATTACK ばかり"},
     {"remove_path", styleRemovePath, "[レベル3以上] 相手の三角形の道を REMOVE_PATH で消す"},
     {"add_path", styleAddPath, "[レベル3以上] ADD_PATH で自分の三角形を作る"},
-    {"mimic", styleMimic, "まね bot(GlobeMaster17・Arnaud.Net 型): ほぼ全部 SPAWN、1体ずつ散らす"},
-    {"mimic_hold", styleMimicHold, "まね bot(Shymohn 型): 三角形8個までは全部 SPAWN、以降は貯める"},
 };
 
 int main(int argc, char** argv) {
     string style = "wait";
     unsigned seed = 0;
-    bool attack = false;
     for (int i = 1; i < argc; i++) {
         string a = argv[i];
         if (a == "--style" && i + 1 < argc) style = argv[++i];
         else if (a == "--seed" && i + 1 < argc) seed = (unsigned)stoul(argv[++i]);
-        else if (a == "--attack") attack = true;
         else if (a == "--list") {
             for (auto& s : STYLES) printf("%-12s %s\n", s.name, s.desc);
             return 0;
@@ -973,7 +779,7 @@ int main(int argc, char** argv) {
         fprintf(stderr, "unknown style: %s (--list で一覧)\n", style.c_str());
         return 2;
     }
-    Ctx ctx{mt19937(seed), attack};
+    Ctx ctx{mt19937(seed)};
     ios::sync_with_stdio(false);
     int n;
     if (!readInit(n)) return 0;
