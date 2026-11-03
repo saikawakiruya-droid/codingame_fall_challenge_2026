@@ -66,6 +66,11 @@ void usage() {
 
 int64_t parseSeed(const std::string& s) { return (int64_t)std::stoll(s); }
 
+void ensureParent(const std::string& file) {
+    auto parent = std::filesystem::u8path(file).parent_path();
+    if (!parent.empty()) std::filesystem::create_directories(parent);
+}
+
 // ---------------------------------------------------------------- one game
 struct GameResult {
     int64_t seed = 0;
@@ -155,7 +160,10 @@ int cmdPlay(const Args& a) {
         std::cerr << error << "\n";
         return 1;
     }
-    if (a.has("--log")) std::ofstream(a.get("--log"), std::ios::binary) << r.log;
+    if (a.has("--log")) {
+        ensureParent(a.get("--log"));
+        std::ofstream(a.get("--log"), std::ios::binary) << r.log;
+    }
     std::cout << "seed=" << seedStr << " scores: 0=" << r.scores[0] << " 1=" << r.scores[1]
               << " winner=" << (r.winner < 0 ? std::string("draw") : std::to_string(r.winner)) << " end=" << r.reason
               << (r.loser >= 0 ? " (player " + std::to_string(r.loser) + ")" : "") << " turns=" << r.turns
@@ -177,6 +185,7 @@ int cmdMatch(const Args& a) {
     unsigned hw = std::max(2u, std::thread::hardware_concurrency());
     int threads = std::stoi(a.get("--threads", std::to_string(std::max(1u, hw / 2))));
     std::string logDir = a.get("--log-dir");
+    if (!logDir.empty()) std::filesystem::create_directories(std::filesystem::u8path(logDir));
     Timeouts to = readTimeouts(a);
 
     struct Job {
@@ -234,6 +243,7 @@ int cmdMatch(const Args& a) {
     std::map<std::string, int> endings;
     std::ofstream csv;
     if (a.has("--csv")) {
+        ensureParent(a.get("--csv"));
         csv.open(a.get("--csv"), std::ios::binary);
         csv << "seed,a_seat,score_a,score_b,winner,end,loser,turns,frames,max_ms_a,max_ms_b\n";
     }
