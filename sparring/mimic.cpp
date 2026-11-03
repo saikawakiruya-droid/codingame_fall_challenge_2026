@@ -3,8 +3,8 @@
 //
 // 使い方:
 //   mimic.exe --style mimic_spawner       GlobeMaster17・Arnaud.Net 型: 持っている三角形をほぼ全部 SPAWN
-//   mimic.exe --style mimic_banker        Shymohn・orangebird 型: 7個以下の間は SPAWN、8個以上で点を貯める
-//   mimic.exe --style mimic_full_corner   metwesse 型: 3つの角すべてにユニットがいる三角形だけ SPAWN
+//   mimic.exe --style mimic_banker        Shymohn・orangebird 型: 序盤は SPAWN、持っている三角形が 8個以上で点を貯める
+//   mimic.exe --style mimic_full_corner   metwesse 型: 角にユニットがいる三角形だけ SPAWN、ユニットは固めて置く
 //   mimic.exe --list
 //
 // 1ターンの手順(Python 版と同じ番号):
@@ -12,12 +12,15 @@
 //   手順2  三角形を分ける(自分の / 取れる / 使ったあと取り直し待ち / 相手の)
 //   手順3  SPAWN する三角形を style ごとに選ぶ
 //   手順4  「動かすもの」を作る: 動かせるユニット1体ずつ(その場 / 隣の家)と、SPAWN 1つずつ(出す角)
-//   手順5  盤面の評価(evaluate)が上がる限り、1つずつ選び直す(山登り)
+//   手順4b 三角形を取る計画: 安い三角形から、必要な家(3つの角、または2つの角 + 3つ目の角の隣の家すべて)に
+//          近いユニットを割り当てる。割り当てた家が、そのユニットの行き先
+//   手順5  盤面の評価 + ユニットごとの点(行き先までの距離)が上がる限り、1つずつ選び直す(山登り)
 //   手順6  MOVE(隣の家へ1歩)と SPAWN を出す
 //
 // 盤面の評価(手順5、相手は動かないとみなす):
 //   (a) 囲まれて死ぬユニットを先に消す   (b) 家の持ち主   (c) 三角形: 取れる / 取り直し待ちの角を空ける / 持っている三角形を守る
-//   (d) 相手を囲んで倒す   (e) 家の数・散らばり・1軒に置きすぎない   (f) まだ自分のものでない家への近さ
+//   (d) 相手を囲んで倒す   (e) 家の数・散らばり・1軒に置きすぎない
+//   ユニットごとの点: 計画の行き先までの距離、行き先がなければ、まだ自分のものでない家までの距離(どちらも減点)
 // 標準入出力で審判(シミュレーター)とやりとりする。デバッグ表示は標準エラーへ。
 
 #include <algorithm>
@@ -54,7 +57,7 @@ struct Style {
 
 static const Style STYLES[] = {
     {"mimic_spawner", "GlobeMaster17・Arnaud.Net 型: 持っている三角形をほぼ全部 SPAWN", SPAWN_ALL, 2.0, 2, 0.0, 0.0},
-    {"mimic_banker", "Shymohn・orangebird 型: 7個以下は全部 SPAWN、8個以上で点を貯める", SPAWN_BANK, 2.0, 2, 0.0, 2.0},
+    {"mimic_banker", "Shymohn・orangebird 型: 序盤は SPAWN、8個以上で点を貯める", SPAWN_BANK, 2.0, 2, 0.0, 2.0},
     {"mimic_full_corner", "metwesse 型: 角にユニットがいる三角形だけ SPAWN、ユニットは固めて置く", SPAWN_FULL, 0.5, 4, 12.0, 0.0},
 };
 
@@ -234,7 +237,8 @@ static vector<int> chooseSpawns(const State& st, const Style& style) {
         }
         for (int i : mine) if (threatened(i)) r.push_back(i);
     } else {
-        // 3-4 full_corner: 3つの角すべてに自分のユニットがいる三角形だけ
+        // 3-4 full_corner: 角に自分のユニットがいる数が FULL_MIN 以上の三角形だけ。
+        //     調査のルールは「3つの角すべて」だが、ログでは metwesse は 2つの角の三角形も 100% 使っていた(sparring/README.md)
         for (int i : mine) {
             const auto& c = st.tris[i].c;
             if ((st.mu[c[0]] > 0) + (st.mu[c[1]] > 0) + (st.mu[c[2]] > 0) >= FULL_MIN) r.push_back(i);
