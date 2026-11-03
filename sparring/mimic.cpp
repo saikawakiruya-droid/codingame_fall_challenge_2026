@@ -61,7 +61,7 @@ static const Style STYLES[] = {
 // 評価の重み(全 style 共通)
 static const double W_CAPTURE = 100;    // 取れる三角形の3つの角が全部自分のもの
 static const double W_CAPTURE_OPP = 30; // それが相手の三角形なら上乗せ
-static const double W_PART = 6;         // 取れる三角形の角が k 個自分のもの: W_PART * k^2
+static const double W_PART = 2;         // 取れる三角形の角が k 個自分のもの: W_PART * k^2
 static const double W_VACATE = 40;      // 取り直し待ちの三角形の3つの角から自分のユニットがいなくなる
 static const double W_VACATE_PART = 5;  // その途中(空いた角 1つあたり)
 static const double W_BLOCK_UNIT = 3;   // 取り直し待ちの三角形の角に残るユニット 1体あたり(減点)
@@ -217,9 +217,10 @@ static vector<int> chooseSpawns(const State& st, const Style& style) {
     } else if (style.rule == SPAWN_BANK) {
         // 3-3 banker: 3個以下なら全部、4〜7個なら相手に近い半分、8個以上なら取られそうな三角形(2つ以上の角が相手のもの)だけ
         //     (ログ: Shymohn は持っている数 1〜3 で 79〜100%、4〜7 で 25〜65%、8以上で 0〜17%)
+        //     ただし相手のユニットの方が多い間は、8個以上でも半分を使う(貯めている間に数で押し切られないように)
         int k = (int)mine.size();
         if (k <= BANK_ALL) return mine;
-        if (k < BANK_LIMIT) {
+        if (k < BANK_LIMIT || myUnits < opUnits) {
             vector<pair<int, int>> byDist;  // (相手のユニットまでの距離, 三角形)
             for (int i : mine) {
                 int d = INF;
