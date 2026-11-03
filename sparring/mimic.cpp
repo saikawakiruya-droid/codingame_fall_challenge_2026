@@ -34,6 +34,7 @@
 using namespace std;
 
 static const int INF = 1000000000;
+static bool g_debug = false;  // --debug: 標準エラーに様子を出す
 
 // ---------------------------------------------------------------------------
 // style ごとの設定
@@ -72,7 +73,7 @@ static const double W_OWN = 3;          // 自分のものの家 1軒あたり
 static const double W_OPP_OWN = 2;      // 相手のものの家 1軒あたり(減点)
 static const double W_CROWD = 6;        // 1軒に cap を超えて置いた 1体あたり(減点)
 static const double W_DIST = 1.5;       // まだ自分のものでない家までの距離 1あたり(ユニット1体ごと、減点)
-static const double W_PLAN = 10;        // 計画の行き先までの距離 1あたり(ユニットごと、減点)
+static const double W_PLAN = 20;        // 計画の行き先までの距離 1あたり(ユニットごと、減点)
 static const double PLAN_MAX_COST = 40; // 計画: これより高くつく三角形は狙わない
 static const int BANK_LIMIT = 8;        // banker: 持っている三角形がこの数以上なら貯める
 static const int SPAWNER_LATE_TURN = 16;  // spawner: このターンから半分だけ SPAWN
@@ -336,21 +337,48 @@ struct Piece {
 // 手順4b: 三角形を取る計画。取れる三角形ごとに「必要な家」の組を作り、近いユニットを割り当てる。
 //   必要な家の組(安い方を選ぶ): 3つの角すべて、または「2つの角 + 3つ目の角の隣の家すべて」(3つ目の角は空き家のまま取る)
 //   必要な数は、その家の相手のユニット数 + 1。安い三角形から順に、ユニットがなくなるまで
+// 必要な家の組 req に、pool のユニットを割り当てる。先にその家にいるユニットをそのまま使い、
+// 足りない分は近いユニットから。割り当て (pieces の番号, 家) と、その手間(距離 + 1 の合計)を返す
+static double assignReq(const State& st, const vector<Piece>& pieces, vector<int> pool, vector<int> have,
+                        const vector<int>& req, const vector<char>& blockedCorner, vector<pair<int, int>>& out) {
+    out.clear();
+    double cost = 0;
+    for (int h : req) {  // その家にいるユニットはそのまま
+        for (int k = 0; k < (int)pool.size() && have[h] < st.ou[h] + 1;) {
+            if (pieces[pool[k]].from == h) {
+                out.push_back({pool[k], h});
+                pool.erase(pool.begin() + k);
+                have[h]++;
+                cost += 1;
+            } else {
+                k++;
+            }
+        }
+    }
+    for (int h : req) {  // 足りない分は近いユニットから
+        while (have[h] < st.ou[h] + 1) {
+            int bi = -1;
+            for (int k = 0; k < (int)pool.size(); k++)
+                if (bi < 0 || st.dist[pieces[pool[k]].from][h] < st.dist[pieces[pool[bi]].from][h]) bi = k;
+            if (bi < 0 || st.dist[pieces[pool[bi]].from][h] >= INF) return 1e18;
+            cost += st.dist[pieces[pool[bi]].from][h] + 1.0 + (blockedCorner[h] ? 3.0 : 0.0);
+            out.push_back({pool[bi], h});
+            pool.erase(pool.begin() + bi);
+            have[h]++;
+        }
+    }
+    return cost;
+}
+
 static void planCaptures(const State& st, vector<Piece>& pieces, const vector<char>& blockedCorner) {
     vector<int> pool;  // まだ割り当てていないユニット(pieces の番号)
     for (int i = 0; i < (int)pieces.size(); i++) if (!pieces[i].isSpawn) pool.push_back(i);
     vector<int> have(st.n, 0);
     vector<char> done(st.tris.size(), 0);
-    auto need = [&](int h) { return st.ou[h] + 1; };
-    auto nearestDist = [&](int h) {
-        int d = INF;
-        for (int i : pool) d = min(d, st.dist[pieces[i].from][h]);
-        return d;
-    };
+    vector<pair<int, int>> tmp, bestAssign;
     while (!pool.empty()) {
         double bestCost = 1e18;
         int bestTri = -1;
-        vector<int> bestReq;
         for (int ti = 0; ti < (int)st.tris.size(); ti++) {
             const Tri& t = st.tris[ti];
             if (done[ti] || kindOf(t) != CAPTURABLE) continue;
@@ -362,33 +390,18 @@ static void planCaptures(const State& st, vector<Piece>& pieces, const vector<ch
                 options.push_back(req);
             }
             for (auto& req : options) {
-                double cost = 0;
-                int units = 0;
-                bool ok = true;
-                for (int h : req) {
-                    int deficit = need(h) - have[h];
-                    if (deficit <= 0) continue;
-                    int d = nearestDist(h);
-                    if (d >= INF) { ok = false; break; }
-                    cost += deficit * (d + 1.0) + (blockedCorner[h] ? 3.0 : 0.0);
-                    units += deficit;
-                }
-                if (!ok || units > (int)pool.size()) continue;
+                double cost = assignReq(st, pieces, pool, have, req, blockedCorner, tmp);
+                if (cost >= 1e17) continue;
                 if (t.owner == 1) cost -= 2;  // 相手の三角形は少し優先
-                if (cost < bestCost) { bestCost = cost; bestTri = ti; bestReq = req; }
+                if (cost < bestCost) { bestCost = cost; bestTri = ti; bestAssign = tmp; }
             }
         }
         if (bestTri < 0 || bestCost > PLAN_MAX_COST) break;
         done[bestTri] = 1;
-        for (int h : bestReq) {
-            while (have[h] < need(h) && !pool.empty()) {
-                int bi = 0;
-                for (int k = 1; k < (int)pool.size(); k++)
-                    if (st.dist[pieces[pool[k]].from][h] < st.dist[pieces[pool[bi]].from][h]) bi = k;
-                pieces[pool[bi]].target = h;
-                pool.erase(pool.begin() + bi);
-                have[h]++;
-            }
+        for (auto& a : bestAssign) {
+            pieces[a.first].target = a.second;
+            pool.erase(find(pool.begin(), pool.end(), a.first));
+            have[a.second]++;
         }
     }
 }
@@ -457,6 +470,12 @@ static string decide(const State& st, const Style& style) {
         }
         if (!improved) break;
     }
+    if (g_debug) {
+        fprintf(stderr, "plan:");
+        for (auto& p : pieces)
+            if (!p.isSpawn) fprintf(stderr, " %d->%d(%d)", p.from, p.options[p.choice], p.target);
+        fprintf(stderr, "\n");
+    }
     // 手順6: 出力。同じ (家, 行き先) の MOVE はまとめる
     map<pair<int, int>, int> moves;
     vector<pair<int, int>> order;
@@ -488,11 +507,11 @@ static string decide(const State& st, const Style& style) {
 
 int main(int argc, char** argv) {
     string name = "mimic_spawner";
-    bool debug = false;
+
     for (int i = 1; i < argc; i++) {
         string a = argv[i];
         if (a == "--style" && i + 1 < argc) name = argv[++i];
-        else if (a == "--debug") debug = true;
+        else if (a == "--debug") g_debug = true;
         else if (a == "--list") {
             for (auto& s : STYLES) printf("%-18s %s\n", s.name, s.desc);
             return 0;
@@ -521,7 +540,7 @@ int main(int argc, char** argv) {
             fprintf(stderr, "turn %d: strategy error: %s\n", turn, e.what());
             out = "WAIT";
         }
-        if (debug) {
+        if (g_debug) {
             int mu = 0, ou = 0, mt = 0, ot = 0;
             for (int h = 0; h < n; h++) { mu += st.mu[h]; ou += st.ou[h]; }
             for (auto& t : st.tris) { mt += t.owner == 0; ot += t.owner == 1; }
