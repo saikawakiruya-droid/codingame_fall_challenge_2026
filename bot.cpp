@@ -731,6 +731,34 @@ struct Game {
     // repeat until nothing improves or the time is up
     void step7Refine(chrono::steady_clock::time_point deadline) {
         buildUnits();
+        long long cur = sweep(deadline);
+        // then, until the time is up: change 2 or 3 units at once (moves that only pay off together,
+        // like holding all the neighbors of a corner); keep the change if the score goes up
+        if (units.empty()) return;
+        mt19937 rng(12345 + turn);
+        int iter = 0;
+        while (true) {
+            if ((iter++ & 15) == 0 && chrono::steady_clock::now() >= deadline) break;
+            int k = 2 + (int)(rng() % 2);
+            vector<pair<int, int>> undo;
+            for (int j = 0; j < k; j++) {
+                int ui = rng() % units.size();
+                Unit &u = units[ui];
+                int opt = rng() % (adj[u.from].size() + 1);
+                undo.push_back({ui, u.at});
+                u.at = opt == 0 ? u.from : adj[u.from][opt - 1];
+            }
+            long long s = evaluate();
+            if (s > cur) {
+                cur = sweep(deadline);
+            } else {
+                for (int j = (int)undo.size() - 1; j >= 0; j--) units[undo[j].first].at = undo[j].second;
+            }
+        }
+    }
+
+    // single changes until none raises the score; returns the score
+    long long sweep(chrono::steady_clock::time_point deadline) {
         long long cur = evaluate();
         bool improved = true;
         while (improved && chrono::steady_clock::now() < deadline) {
@@ -777,6 +805,7 @@ struct Game {
                 }
             }
         }
+        return cur;
     }
 
     // ---- 8. commands ----
