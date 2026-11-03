@@ -49,12 +49,13 @@ struct Style {
     double wSpread;  // ユニットのいる家 1軒あたり
     int cap;         // 1軒に置く数の目安。超えた分は減点
     double wFull;    // 3つの角すべてにユニットがいる三角形 1つあたり(metwesse 型)
+    double enough;   // ユニットが相手のこの倍数以上(かつ家の数以上)なら SPAWN を控える。0 = 控えない
 };
 
 static const Style STYLES[] = {
-    {"mimic_spawner", "GlobeMaster17・Arnaud.Net 型: 持っている三角形をほぼ全部 SPAWN", SPAWN_ALL, 2.0, 2, 0.0},
-    {"mimic_banker", "Shymohn・orangebird 型: 7個以下は全部 SPAWN、8個以上で点を貯める", SPAWN_BANK, 2.0, 2, 0.0},
-    {"mimic_full_corner", "metwesse 型: 3つの角すべてにユニットがいる三角形だけ SPAWN", SPAWN_FULL, 0.5, 4, 12.0},
+    {"mimic_spawner", "GlobeMaster17・Arnaud.Net 型: 持っている三角形をほぼ全部 SPAWN", SPAWN_ALL, 2.0, 2, 0.0, 0.0},
+    {"mimic_banker", "Shymohn・orangebird 型: 7個以下は全部 SPAWN、8個以上で点を貯める", SPAWN_BANK, 2.0, 2, 0.0, 2.0},
+    {"mimic_full_corner", "metwesse 型: 3つの角すべてにユニットがいる三角形だけ SPAWN", SPAWN_FULL, 0.5, 4, 12.0, 2.0},
 };
 
 // 評価の重み(全 style 共通)
@@ -76,7 +77,8 @@ static const double W_DIST = 1.5;       // まだ自分のものでない家ま�
 static const double W_PLAN = 20;        // 計画の行き先までの距離 1あたり(ユニットごと、減点)
 static const double PLAN_MAX_COST = 40; // 計画: これより高くつく三角形は狙わない
 static const int BANK_LIMIT = 8;        // banker: 持っている三角形がこの数以上なら貯める
-static const int SPAWNER_LATE_TURN = 16;  // spawner: このターンから半分だけ SPAWN
+static const int BANK_ALL = 3;          // banker: 持っている三角形がこの数以下なら全部 SPAWN
+static const int SPAWNER_LATE_TURN = 20;  // spawner: このターンから 4つに3つだけ SPAWN
 static const double CLOSE_OUT = 0.6;    // 全三角形のこの割合以上を持ったら SPAWN をやめて 80% 支配を狙う
 
 // ---------------------------------------------------------------------------
@@ -200,22 +202,35 @@ static vector<int> chooseSpawns(const State& st, const Style& style) {
         return opCorners >= 2;
     };
     vector<int> r;
-    // 3-1b ユニットが十分(相手の2倍以上、かつ家の数以上)なら、取られそうな三角形だけ使う
+    // 3-1b ユニットが十分(相手の enough 倍以上、かつ家の数以上)なら、取られそうな三角形だけ使う
     int myUnits = 0, opUnits = 0;
     for (int h = 0; h < st.n; h++) { myUnits += st.mu[h]; opUnits += st.ou[h]; }
-    if (myUnits >= 2 * opUnits && myUnits >= st.n) {
+    if (style.enough > 0 && myUnits >= style.enough * opUnits && myUnits >= st.n) {
         for (int i : mine) if (threatened(i)) r.push_back(i);
         return r;
     }
     if (style.rule == SPAWN_ALL) {
-        // 3-2 spawner: 全部。ターン16以降は1つおき(上位はターン17以降 44〜72%)
+        // 3-2 spawner: 全部。ターン20以降は4つに3つ(ログ: GlobeMaster17 はターン20以降 70〜86%、Arnaud.Net は 100%)
         for (int k = 0; k < (int)mine.size(); k++)
-            if (st.turn < SPAWNER_LATE_TURN || k % 2 == 0) r.push_back(mine[k]);
+            if (st.turn < SPAWNER_LATE_TURN || k % 4 != 3) r.push_back(mine[k]);
     } else if (style.rule == SPAWN_BANK) {
-        // 3-3 banker: 7個以下なら全部。8個以上なら、取られそうな三角形(2つ以上の角が相手のもの)だけ
-        for (int i : mine) {
-            if ((int)mine.size() < BANK_LIMIT || threatened(i)) r.push_back(i);
+        // 3-3 banker: 3個以下なら全部、4〜7個なら相手に近い半分、8個以上なら取られそうな三角形(2つ以上の角が相手のもの)だけ
+        //     (ログ: Shymohn は持っている数 1〜3 で 79〜100%、4〜7 で 25〜65%、8以上で 0〜17%)
+        int k = (int)mine.size();
+        if (k <= BANK_ALL) return mine;
+        if (k < BANK_LIMIT) {
+            vector<pair<int, int>> byDist;  // (相手のユニットまでの距離, 三角形)
+            for (int i : mine) {
+                int d = INF;
+                for (int c : st.tris[i].c)
+                    for (int h = 0; h < st.n; h++) if (st.ou[h] > 0) d = min(d, st.dist[c][h]);
+                byDist.push_back({d, i});
+            }
+            sort(byDist.begin(), byDist.end());
+            for (int j = 0; j < (k + 1) / 2; j++) r.push_back(byDist[j].second);
+            return r;
         }
+        for (int i : mine) if (threatened(i)) r.push_back(i);
     } else {
         // 3-4 full_corner: 3つの角すべてに自分のユニットがいる三角形だけ
         for (int i : mine) {
