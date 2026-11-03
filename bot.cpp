@@ -17,20 +17,23 @@ using namespace std;
 static const int INF = 1000000000;
 static const int MAX_TURN = 200;
 static const int SAFE_DIST = 2;      // a corner with an enemy unit this close is "in danger"
-static const int RECYCLE_COST = 2;   // points lost until a used triangle is captured again
-static const int RISKY_COST = 8;     // same, for a triangle in danger (it may be taken meanwhile)
-static const int UNIT_GAIN_DIV = 3;  // one unit earns about (remaining turns) / 3 points
-static const int DEMAND_MUL = 3;     // "enough units" = 3 * (capturable triangles + enemy units)
+static int RECYCLE_COST = 2;   // points lost until a used triangle is captured again
+static int RISKY_COST = 8;     // same, for a triangle in danger (it may be taken meanwhile)
+static int UNIT_GAIN_DIV = 3;  // one unit earns about (remaining turns) / 3 points
+static int DEMAND_MUL = 3;     // "enough units" = 3 * (capturable triangles + enemy units)
 static const bool USE_ATTACK = true; // Silver (level 2) allows ATTACK
-static const int ATTACK_MIN = 3;     // attack a house with at least this many enemy units
-static const int MAX_STACK = 3;      // leftover units: at most this many going to the same house
+static int ATTACK_MIN = 3;     // attack a house with at least this many enemy units
+static int MAX_STACK = 3;      // leftover units: at most this many going to the same house
 // weights of the end-of-turn score (step 7). Not const: a local test can override them, e.g. "W_RISK=0"
 static int W_TRI = 10;    // a triangle we hold (minus one the enemy takes)
 static int W_READY = 4;   // a used triangle whose corners are all empty (capturable again)
 static int W_HOUSE = 1;   // a house we own
 static int W_KILL = 5;    // an enemy unit surrounded
 static int W_LOSS = 8;    // one of our units surrounded
-static int W_RISK = 2;    // one of our units in a house that may be surrounded next turn
+static int RISK_MODE = 0;  // 0: one enemy group per neighbor, 1: all enemy units around (tested, not better)
+static int W_RISK = 2;    // one of our units the enemy could surround with its moves of this turn
+static int W_ATKR = 3;    // one unit above 2 in a house an enemy triangle could ATTACK next turn
+static int W_NEAR = 1;    // a triangle we could take next turn (each corner ours or next to our unit)
 static int W_DIST = 2;    // one step between a unit and its planned target
 static int SEARCH_MS = 30;
 
@@ -630,7 +633,41 @@ struct Game {
             for (int k = 0; k < left[h]; k++) units.push_back({h, h, h});
         spawnAt.clear();
         for (int i : spawns) spawnAt.push_back(spawnCornerFirst(i));
+
+        // enemy reach of this turn (enemy units start where they are now, minus the ones we attack)
+        vector<int> op(n);
+        for (int h = 0; h < n; h++) op[h] = attacked[h] ? 0 : ou[h];
+        reach.assign(n, 0);
+        supply.assign(n, 0);
+        for (int v = 0; v < n; v++) {
+            reach[v] = op[v];
+            for (int w : adj[v]) reach[v] += op[w];
+        }
+        vector<int> mark(n, -1);
+        for (int h = 0; h < n; h++) {
+            auto add = [&](int x) {
+                if (mark[x] != h) {
+                    mark[x] = h;
+                    supply[h] += op[x];
+                }
+            };
+            add(h);
+            for (int v : adj[h]) {
+                add(v);
+                for (int w : adj[v]) add(w);
+            }
+        }
+        // houses an enemy triangle could ATTACK next turn (enemy units on its 3 corners)
+        attackable.assign(n, false);
+        for (auto &t : tris) {
+            if (t.owner != 1) continue;
+            if (op[t.c[0]] < 1 || op[t.c[1]] < 1 || op[t.c[2]] < 1) continue;
+            for (int c : t.c)
+                for (int v : adj[c]) attackable[v] = true;
+        }
     }
+    vector<int> reach, supply;
+    vector<bool> attackable;
 
     // score of the end of the turn (bigger is better)
     long long evaluate() {
@@ -688,7 +725,7 @@ struct Game {
             if (o == 0) houses++;
         }
         // triangles
-        int held = 0, ready = 0, theirs = 0;
+        int held = 0, ready = 0, theirs = 0, nearTri = 0;
         for (int i = 0; i < (int)tris.size(); i++) {
             const Tri &t = tris[i];
             int owner = usedTri[i] ? -1 : t.owner;
@@ -705,10 +742,30 @@ struct Game {
             if (o == 0) held++;
             else if (o == 1) theirs++;
             else if (!meCan && emptyMe) ready++;
+            // can we take it next turn? every corner ours already, or one of our units next to it
+            if (W_NEAR > 0 && o != 0 && (canMe || emptyMe)) {
+                bool near = true;
+                for (int c : t.c) {
+                    if (own[c] == 0) continue;
+                    bool any = false;
+                    for (int v : adj[c])
+                        if (my2[v] > 0) {
+                            any = true;
+                            break;
+                        }
+                    if (!any) {
+                        near = false;
+                        break;
+                    }
+                }
+                if (near) nearTri++;
+            }
         }
-        // units in danger next turn: every neighbor could get more enemy units than ours
+        // units the enemy could surround with its own moves of this turn: every neighbor v can get
+        // more enemy units than ours (from v and its neighbors), and the enemy units around are enough
+        // for all the neighbors together
         int risky = 0;
-        if (W_RISK > 0)
+        if (W_RISK > 0 && RISK_MODE == 0)
             for (int h = 0; h < n; h++) {
                 if (my2[h] == 0 || adj[h].empty()) continue;
                 bool all = true;
@@ -722,8 +779,28 @@ struct Game {
                 }
                 if (all) risky += my2[h];
             }
+        if (W_RISK > 0 && RISK_MODE == 1)
+            for (int h = 0; h < n; h++) {
+                if (my2[h] == 0 || adj[h].empty()) continue;
+                bool all = true;
+                int demand = 0;
+                for (int v : adj[h]) {
+                    if (reach[v] <= my[v]) {
+                        all = false;
+                        break;
+                    }
+                    demand += my[v] + 1;
+                }
+                if (all && demand <= supply[h]) risky += my2[h];
+            }
+        // ATTACK next turn: a stack next to an enemy triangle that can attack loses everything
+        int exposed = 0;
+        if (W_ATKR > 0)
+            for (int h = 0; h < n; h++)
+                if (attackable[h] && my2[h] > 2) exposed += my2[h] - 2;
         score += (long long)W_TRI * (held - theirs) + (long long)W_READY * ready + (long long)W_HOUSE * houses +
-                 (long long)W_KILL * killed - (long long)W_LOSS * lost - (long long)W_RISK * risky;
+                 (long long)W_KILL * killed - (long long)W_LOSS * lost - (long long)W_RISK * risky -
+                 (long long)W_ATKR * exposed + (long long)W_NEAR * nearTri;
         return score;
     }
 
@@ -847,7 +924,9 @@ int main(int argc, char **argv) {
     // local tests only: NAME=VALUE overrides a weight (the submitted bot gets no arguments)
     map<string, int *> knobs = {{"W_TRI", &W_TRI},   {"W_READY", &W_READY}, {"W_HOUSE", &W_HOUSE},
                                 {"W_KILL", &W_KILL}, {"W_LOSS", &W_LOSS},   {"W_RISK", &W_RISK},
-                                {"W_DIST", &W_DIST}, {"SEARCH_MS", &SEARCH_MS}};
+                                {"W_DIST", &W_DIST}, {"SEARCH_MS", &SEARCH_MS}, {"W_ATKR", &W_ATKR}, {"RISK_MODE", &RISK_MODE},
+                                {"RECYCLE_COST", &RECYCLE_COST}, {"RISKY_COST", &RISKY_COST}, {"UNIT_GAIN_DIV", &UNIT_GAIN_DIV},
+                                {"DEMAND_MUL", &DEMAND_MUL}, {"ATTACK_MIN", &ATTACK_MIN}, {"MAX_STACK", &MAX_STACK}, {"W_NEAR", &W_NEAR}};
     for (int i = 1; i < argc; i++) {
         string a = argv[i];
         size_t eq = a.find('=');
