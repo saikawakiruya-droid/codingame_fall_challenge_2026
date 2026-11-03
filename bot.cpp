@@ -38,6 +38,7 @@ static int CAP_THREAT = 1;  // 1: units sent to a corner also match the enemy un
 static int W_DIST = 2;    // one step between a unit and its planned target
 static int SEARCH_MS = 30;
 static int W_PRED = 10;     // weight (x10) of the score against the predicted enemy moves (0: no prediction)
+static int TIME_LOG = 0;   // local tests: print the time of each turn to stderr
 static int PRED_SHARE = 30; // percent of the time budget used to predict the enemy
 
 struct Tri {
@@ -998,7 +999,7 @@ int main(int argc, char **argv) {
                                 {"W_DIST", &W_DIST}, {"SEARCH_MS", &SEARCH_MS}, {"W_ATKR", &W_ATKR}, {"RISK_MODE", &RISK_MODE},
                                 {"RECYCLE_COST", &RECYCLE_COST}, {"RISKY_COST", &RISKY_COST}, {"UNIT_GAIN_DIV", &UNIT_GAIN_DIV},
                                 {"DEMAND_MUL", &DEMAND_MUL}, {"ATTACK_MIN", &ATTACK_MIN}, {"MAX_STACK", &MAX_STACK}, {"W_NEAR", &W_NEAR}, {"CAP_THREAT", &CAP_THREAT},
-                                {"W_PRED", &W_PRED}, {"PRED_SHARE", &PRED_SHARE}};
+                                {"W_PRED", &W_PRED}, {"PRED_SHARE", &PRED_SHARE}, {"TIME_LOG", &TIME_LOG}};
     for (int i = 1; i < argc; i++) {
         string a = argv[i];
         size_t eq = a.find('=');
@@ -1041,5 +1042,9 @@ int main(int argc, char **argv) {
         string out;
         for (size_t i = 0; i < cmds.size(); i++) out += (i ? ";" : "") + cmds[i];
         cout << (out.empty() ? "WAIT" : out) << endl;
+        if (TIME_LOG) {
+            auto plan = chrono::duration_cast<chrono::milliseconds>(chrono::steady_clock::now() - start).count();
+            cerr << "turn " << turn << " ms " << plan << " units " << g.units.size() << endl;
+        }
     }
 }
