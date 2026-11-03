@@ -24,6 +24,15 @@ static const int DEMAND_MUL = 3;     // "enough units" = 3 * (capturable triangl
 static const bool USE_ATTACK = true; // Silver (level 2) allows ATTACK
 static const int ATTACK_MIN = 3;     // attack a house with at least this many enemy units
 static const int MAX_STACK = 3;      // leftover units: at most this many going to the same house
+// weights of the end-of-turn score (step 7). Not const: a local test can override them, e.g. "W_RISK=0"
+static int W_TRI = 10;    // a triangle we hold (minus one the enemy takes)
+static int W_READY = 4;   // a used triangle whose corners are all empty (capturable again)
+static int W_HOUSE = 1;   // a house we own
+static int W_KILL = 5;    // an enemy unit surrounded
+static int W_LOSS = 8;    // one of our units surrounded
+static int W_RISK = 2;    // one of our units in a house that may be surrounded next turn
+static int W_DIST = 2;    // one step between a unit and its planned target
+static int SEARCH_MS = 30;
 
 struct Tri {
     int c[3];
@@ -553,7 +562,21 @@ struct Game {
         }
     }
 
-    // ---- 7. turn the plan into MOVE commands ----
+    // ---- 7. improve the first step of every unit by local search ----
+    // The plan above gives every unit a target. Here each unit picks its real step for this turn
+    // (stay or a neighbor), and each SPAWN its corner, to maximize a score of the end of the turn
+    // computed with the referee's rules (enemy units assumed to stay where they are):
+    //   triangles we hold, used triangles that become capturable again, houses we own,
+    //   enemy units we surround minus our units that get surrounded, units in danger next turn,
+    //   and the distance of each unit to its planned target (to keep the long-range plan).
+    struct Unit {
+        int from, target, at;
+    };
+    vector<Unit> units;
+    vector<int> spawnAt;  // corner index (0..2) of each SPAWN
+    vector<int> spent;    // units used by ATTACKs on each house
+    vector<bool> attacked;
+
     int nextStep(int h, int c) {
         auto &d = pd[c];
         if (d[h] < INF)
@@ -565,14 +588,205 @@ struct Game {
         return -1;
     }
 
-    vector<string> step7MoveCommands() {
+    // first guess of the SPAWN corner: the one nearest to a capturable triangle
+    int spawnCornerFirst(int i) {
+        vector<bool> targetHouse(n, false);
+        for (auto &t : tris)
+            if (t.owner != 0 && t.meCan == 1)
+                for (int c : t.c) targetHouse[c] = true;
+        int best = -1, bestD = INF;
+        for (int k = 0; k < 3; k++) {
+            int c = tris[i].c[k];
+            if (trap[c]) continue;
+            int d = INF;
+            for (int x = 0; x < n; x++)
+                if (targetHouse[x] && dist[c][x] < d) d = dist[c][x];
+            if (best == -1 || d < bestD || (d == bestD && c < tris[i].c[best])) {
+                best = k;
+                bestD = d;
+            }
+        }
+        return best == -1 ? 0 : best;
+    }
+
+    void buildUnits() {
+        spent.assign(n, 0);
+        attacked.assign(n, false);
+        for (auto &[i, h] : attacks) {
+            for (int c : tris[i].c) spent[c]++;
+            attacked[h] = true;
+        }
+        vector<int> left(n);
+        for (int h = 0; h < n; h++) left[h] = mu[h] - spent[h];
+        units.clear();
+        for (auto &m : moves) {
+            if (left[m.first] <= 0) continue;
+            int v = nextStep(m.first, m.second);
+            if (v == -1) v = m.first;
+            left[m.first]--;
+            units.push_back({m.first, m.second, v});
+        }
+        for (int h = 0; h < n; h++)
+            for (int k = 0; k < left[h]; k++) units.push_back({h, h, h});
+        spawnAt.clear();
+        for (int i : spawns) spawnAt.push_back(spawnCornerFirst(i));
+    }
+
+    // score of the end of the turn (bigger is better)
+    long long evaluate() {
+        vector<int> my(n, 0), op(n, 0);
+        long long score = 0;
+        for (auto &u : units) {
+            my[u.at]++;
+            score -= (long long)W_DIST * dist[u.at][u.target];
+        }
+        for (size_t k = 0; k < spawns.size(); k++) my[tris[spawns[k]].c[spawnAt[k]]]++;
+        for (int h = 0; h < n; h++) op[h] = attacked[h] ? 0 : ou[h];
+        // surrounded units die (once per turn)
+        vector<char> advMe(n), advOp(n);
+        for (int h = 0; h < n; h++) {
+            advMe[h] = my[h] > op[h];
+            advOp[h] = op[h] > my[h];
+        }
+        int lost = 0, killed = 0;
+        vector<int> my2 = my, op2 = op;
+        for (int h = 0; h < n; h++) {
+            if (adj[h].empty()) continue;
+            bool allOp = true, allMe = true;
+            for (int v : adj[h]) {
+                if (!advOp[v]) allOp = false;
+                if (!advMe[v]) allMe = false;
+            }
+            if (my[h] > 0 && allOp) {
+                lost += my[h];
+                my2[h] = 0;
+            }
+            if (op[h] > 0 && allMe) {
+                killed += op[h];
+                op2[h] = 0;
+            }
+        }
+        // house owners after that
+        vector<int> own(n, -1);
+        int houses = 0;
+        for (int h = 0; h < n; h++) {
+            int o = -1;
+            if (!adj[h].empty()) {
+                bool allMe = true, allOp = true;
+                for (int v : adj[h]) {
+                    if (!(my2[v] > op2[v])) allMe = false;
+                    if (!(op2[v] > my2[v])) allOp = false;
+                }
+                if (allMe) o = 0;
+                else if (allOp) o = 1;
+            }
+            if (o == -1) {
+                if (my2[h] > op2[h]) o = 0;
+                else if (op2[h] > my2[h]) o = 1;
+            }
+            own[h] = o;
+            if (o == 0) houses++;
+        }
+        // triangles
+        int held = 0, ready = 0, theirs = 0;
+        for (int i = 0; i < (int)tris.size(); i++) {
+            const Tri &t = tris[i];
+            int owner = usedTri[i] ? -1 : t.owner;
+            bool meCan = usedTri[i] ? false : t.meCan == 1;
+            bool emptyMe = my2[t.c[0]] == 0 && my2[t.c[1]] == 0 && my2[t.c[2]] == 0;
+            bool emptyOp = op2[t.c[0]] == 0 && op2[t.c[1]] == 0 && op2[t.c[2]] == 0;
+            bool canMe = owner != -1 ? owner != 0 : (meCan || emptyMe);
+            bool canOp = owner != -1 ? owner != 1 : (t.opCan == 1 || emptyOp);
+            bool allMe = own[t.c[0]] == 0 && own[t.c[1]] == 0 && own[t.c[2]] == 0;
+            bool allOp = own[t.c[0]] == 1 && own[t.c[1]] == 1 && own[t.c[2]] == 1;
+            int o = owner;
+            if (canMe && allMe) o = 0;
+            if (canOp && allOp) o = 1;
+            if (o == 0) held++;
+            else if (o == 1) theirs++;
+            else if (!meCan && emptyMe) ready++;
+        }
+        // units in danger next turn: every neighbor could get more enemy units than ours
+        int risky = 0;
+        if (W_RISK > 0)
+            for (int h = 0; h < n; h++) {
+                if (my2[h] == 0 || adj[h].empty()) continue;
+                bool all = true;
+                for (int v : adj[h]) {
+                    int mx = 0;
+                    for (int w : adj[v]) mx = max(mx, op2[w]);
+                    if (!(op2[v] + mx > my2[v])) {
+                        all = false;
+                        break;
+                    }
+                }
+                if (all) risky += my2[h];
+            }
+        score += (long long)W_TRI * (held - theirs) + (long long)W_READY * ready + (long long)W_HOUSE * houses +
+                 (long long)W_KILL * killed - (long long)W_LOSS * lost - (long long)W_RISK * risky;
+        return score;
+    }
+
+    // sweeps: for each unit (then each SPAWN), take the option that raises the score most;
+    // repeat until nothing improves or the time is up
+    void step7Refine(chrono::steady_clock::time_point deadline) {
+        buildUnits();
+        long long cur = evaluate();
+        bool improved = true;
+        while (improved && chrono::steady_clock::now() < deadline) {
+            improved = false;
+            for (size_t k = 0; k < units.size(); k++) {
+                Unit &u = units[k];
+                int keep = u.at;
+                int bestAt = keep;
+                long long best = cur;
+                vector<int> opts{u.from};
+                for (int v : adj[u.from]) opts.push_back(v);
+                for (int v : opts) {
+                    if (v == keep) continue;
+                    u.at = v;
+                    long long s = evaluate();
+                    if (s > best) {
+                        best = s;
+                        bestAt = v;
+                    }
+                }
+                u.at = bestAt;
+                if (bestAt != keep) {
+                    cur = best;
+                    improved = true;
+                }
+                if ((k & 7) == 7 && chrono::steady_clock::now() >= deadline) break;
+            }
+            for (size_t k = 0; k < spawns.size(); k++) {
+                int keep = spawnAt[k], bestAt = keep;
+                long long best = cur;
+                for (int c = 0; c < 3; c++) {
+                    if (c == keep) continue;
+                    spawnAt[k] = c;
+                    long long s = evaluate();
+                    if (s > best) {
+                        best = s;
+                        bestAt = c;
+                    }
+                }
+                spawnAt[k] = bestAt;
+                if (bestAt != keep) {
+                    cur = best;
+                    improved = true;
+                }
+            }
+        }
+    }
+
+    // ---- 8. commands ----
+    vector<string> step8Commands() {
         vector<string> cmds;
         vector<pair<pair<int, int>, int>> agg;
         map<pair<int, int>, int> index;
-        for (auto &m : moves) {
-            int v = nextStep(m.first, m.second);
-            if (v == -1) continue;
-            pair<int, int> key = {m.first, v};
+        for (auto &u : units) {
+            if (u.at == u.from) continue;
+            pair<int, int> key = {u.from, u.at};
             auto it = index.find(key);
             if (it == index.end()) {
                 index[key] = agg.size();
@@ -584,48 +798,32 @@ struct Game {
         for (auto &a : agg)
             cmds.push_back("MOVE " + to_string(a.first.first) + " " + to_string(a.first.second) + " " +
                            to_string(a.second));
-        return cmds;
-    }
-
-    // ---- 8. ATTACK and SPAWN commands ----
-    vector<string> step8UseCommands() {
-        vector<string> cmds;
         for (auto &[i, h] : attacks) {
             const Tri &t = tris[i];
             cmds.push_back("ATTACK " + to_string(t.c[0]) + " " + to_string(t.c[1]) + " " + to_string(t.c[2]) + " " +
                            to_string(h));
         }
-        vector<bool> targetHouse(n, false);
-        for (auto &t : tris)
-            if (t.owner != 0 && t.meCan == 1)
-                for (int c : t.c) targetHouse[c] = true;
-        for (int i : spawns) {
-            const Tri &t = tris[i];
-            int cs[3] = {t.c[0], t.c[1], t.c[2]};
-            sort(cs, cs + 3);
-            int best = -1, bestD = INF;
-            for (int c : cs) {
-                if (trap[c]) continue;
-                int d = INF;
-                for (int x = 0; x < n; x++)
-                    if (targetHouse[x] && dist[c][x] < d) d = dist[c][x];
-                if (best == -1 || d < bestD) {
-                    best = c;
-                    bestD = d;
-                }
-            }
-            if (best == -1) best = cs[0];
-            vector<int> others;
-            for (int c : t.c)
-                if (c != best) others.push_back(c);
-            cmds.push_back("SPAWN " + to_string(best) + " " + to_string(others[0]) + " " + to_string(others[1]));
+        for (size_t k = 0; k < spawns.size(); k++) {
+            const Tri &t = tris[spawns[k]];
+            int a = spawnAt[k];
+            cmds.push_back("SPAWN " + to_string(t.c[a]) + " " + to_string(t.c[(a + 1) % 3]) + " " +
+                           to_string(t.c[(a + 2) % 3]));
         }
         return cmds;
     }
 };
 
-int main() {
+int main(int argc, char **argv) {
     ios::sync_with_stdio(false);
+    // local tests only: NAME=VALUE overrides a weight (the submitted bot gets no arguments)
+    map<string, int *> knobs = {{"W_TRI", &W_TRI},   {"W_READY", &W_READY}, {"W_HOUSE", &W_HOUSE},
+                                {"W_KILL", &W_KILL}, {"W_LOSS", &W_LOSS},   {"W_RISK", &W_RISK},
+                                {"W_DIST", &W_DIST}, {"SEARCH_MS", &SEARCH_MS}};
+    for (int i = 1; i < argc; i++) {
+        string a = argv[i];
+        size_t eq = a.find('=');
+        if (eq != string::npos && knobs.count(a.substr(0, eq))) *knobs[a.substr(0, eq)] = stoi(a.substr(eq + 1));
+    }
     int n;
     cin >> n;
     for (int i = 0; i < n; i++) {
@@ -637,14 +835,15 @@ int main() {
         turn++;
         Game g;
         if (!g.read(n, turn)) return 0;
+        auto start = chrono::steady_clock::now();
         g.step1Attacks();
         g.step2ChooseSpawns();
         g.step3Guards();
         g.step4Recycle();
         g.step5Capture();
         g.step6Leftover();
-        vector<string> cmds = g.step7MoveCommands();
-        for (auto &s : g.step8UseCommands()) cmds.push_back(s);
+        g.step7Refine(start + chrono::milliseconds(turn == 1 ? 400 : SEARCH_MS));
+        vector<string> cmds = g.step8Commands();
         string out;
         for (size_t i = 0; i < cmds.size(); i++) out += (i ? ";" : "") + cmds[i];
         cout << (out.empty() ? "WAIT" : out) << endl;
