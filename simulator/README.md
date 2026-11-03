@@ -1,0 +1,123 @@
+# ローカルシミュレーター(roadmap E-17)
+
+手元で bot どうしを対戦させる道具。審判プログラム([TryAngle-Catch](https://github.com/eulerscheZahl/TryAngle-Catch))の Java のソースを C++ にそのまま移植したゲームエンジンと、bot を子プロセスとして動かす仕組みでできている。
+
+- CodinGame の実際のログ 38 本を再生し、全フレームの summary(captured / spawned / surrounded / エラー / 負け)と最終スコアが**順番まで完全に一致**した
+- seed からのマップ生成も審判と同じ(`java.util.Random` を移植)。ログ 38 本すべてで、ログの seed から同じマップ(家・道・初期ユニット)ができた
+- ATTACK / ADD_PATH / REMOVE_PATH は実際のログに出てこないため、審判リポジトリのユニットテスト(`BoardTest.java`、90 チェック)を移植して確かめた
+
+## ビルド
+
+**Windows の g++(WinLibs MinGW-w64)を使う。** WSL と比べた結果は下の「ビルド環境の選び方」。
+
+```powershell
+# 1回だけ: コンパイラを入れる
+winget install BrechtSanders.WinLibs.POSIX.UCRT
+
+# シミュレーター → simulator\build\sim.exe
+powershell -ExecutionPolicy Bypass -File simulator\build.ps1
+# bot → 任意の場所に exe を作る
+powershell -ExecutionPolicy Bypass -File simulator\build.ps1 -Bot ..\bot.cpp -Out build\bot.exe
+powershell -ExecutionPolicy Bypass -File simulator\build.ps1 -Bot ..\versions\v1\bot.cpp -Out build\bot_v1.exe
+# エンジンのユニットテスト → simulator\build\engine_tests.exe
+powershell -ExecutionPolicy Bypass -File simulator\build.ps1 -Tests
+```
+
+`build.ps1` は g++ を PATH か winget のフォルダから探す。ユーザー名に空白があるとリンカーが失敗する(`default-manifest.o` が見つからない)ので、GCC のフォルダを 8.3 形式の短いパスにして `GCC_EXEC_PREFIX` を設定している。
+
+Linux / WSL では `sh simulator/build.sh`(`build/sim`)、`sh simulator/build.sh tests`、`sh simulator/build.sh ../bot.cpp build/bot` が使える。
+
+`simulator/build/` と `simulator/out/` は git に入れない。
+
+### ビルド環境の選び方(2026-11-03 に計測)
+
+同じ対戦を両方で回した。
+
+| 内容 | Windows (g++ 16.2) | WSL Ubuntu (g++ 15.2、ファイルは /mnt/c) |
+|---|---|---|
+| シミュレーターのビルド | 11.0 秒 | 8.1 秒 |
+| v1(C++)どうし 20 試合、1 スレッド | 1.78 秒 | 1.34〜1.39 秒 |
+| v1(C++)どうし 20 試合、8 スレッド | 0.54 秒 | 0.27 秒 |
+| v1 C++ 対 v1 Python 10 試合、1 スレッド | **3.58 秒** | 4.77 秒 |
+| 起動(WSL が止まっているとき) | 0 | 約 16 秒 |
+
+C++ どうしでは WSL が少し速いが、どちらも 20 試合 2 秒以内で差は小さい。Python の bot を混ぜると WSL の方が遅く、WSL は外付けの D ドライブが無いと起動できないので、**Windows を選んだ**。勝敗は両方で同じだった。
+
+## 使い方
+
+コマンドはすべて `simulator\build\sim.exe`(以下 `sim`)。bot は「コマンドライン」で渡す(`build\bot.exe`、`python ..\bot.py` など)。
+
+### 1 試合
+
+```powershell
+sim play --p0 build\bot.exe --p1 "python ..\versions\v1\bot.py" --seed 42 --log out\game.log
+```
+
+- マップ: `--seed S`(審判と同じ生成)、`--map ログ`(CodinGame のログの `options:` の初期状態)、どちらも無ければ時刻から seed を作る
+- `--league 1..4`(既定 **1**)。審判のリーグレベル。2 以上で ATTACK、3 以上で ADD_PATH / REMOVE_PATH と入力の `linkable` が有効。Bronze のテストゲームはレベル 1 の動き(ATTACK が「Command not available in your league」で却下され、summary に出るだけ)だった
+- `--log FILE`: CodinGame のログと同じ形式で保存(フレームごとの stdout と summary、最後に scores)。`--stderr` を付けると bot の標準エラーも残す
+- 制限時間: 既定は 1 ターン目 5000 ms、以降 1000 ms(手元の Python でも落ちないように長め)。`--cg-time` で CodinGame と同じ 1000 / 50 ms、`--timeout-first MS` / `--timeout MS` で個別に指定、0 は無制限。超えると審判と同じく `timeout` で負け
+- 出力例: `seed=42 scores: 0=2003 1=1834 winner=0 end=turn limit turns=200 frames=472 maxms=11/38`
+
+### N 試合の比較(v1 対 v2 など)
+
+```powershell
+sim match --a build\bot_v2.exe --b build\bot_v1.exe -n 100 --seed 1 --league 1 --log-dir out\logs --csv out\result.csv
+```
+
+- seed `S, S+1, …, S+N-1` の各マップで、A と B の座席を入れ替えた 2 試合ずつ行う(計 2N 試合)。`--no-swap` で A を常に player 0 にする
+- `--threads T` で並列実行(既定: 論理コア数の半分)。1 試合に bot のプロセスが 2 つずつ動く
+- 結果: 勝ち数・勝率、座席ごとの勝率、平均スコア差(全試合 / 200 ターンまで続いた試合)、平均ターン数、最大応答時間、終わり方の内訳(`B is dominated`、`A no units or triangles left`、`turn limit, A won` など)
+- `--csv` で 1 試合 1 行の表、`--log-dir` で全試合のログ(`game_<seed>_AB.log` は A が player 0)
+
+### CodinGame のログの再生(検証)
+
+```powershell
+sim replay ..\logs                        # フォルダ内の *.log / *.json を全部
+sim replay ..\logs\test_915824890_cpp.log -v
+```
+
+ログの初期状態から始め、各フレームで両者が実際に出したコマンドを流し込む。全フレームの summary(順番も含む)、最後のフレーム番号、最終スコアを比べ、`OK` / `FAIL` と違いを出す。リーグレベルはログから推定する(却下された ATTACK があれば 1、ADD_PATH / REMOVE_PATH / ATTACK が通っていれば 3)。`--league N` で指定もできる。API の結果の JSON(`test1.json` のように `log` を持つもの)もそのまま読める。
+
+### マップ生成
+
+```powershell
+sim genmap --seed 42          # options の units / edges / nodes を出す
+sim findseed ..\logs          # ログの seed から同じマップができるか確かめる
+```
+
+## 審判のソースとの対応
+
+| 審判(Java) | ここ |
+|---|---|
+| `Referee.gameTurn` / `killPlayer` | `src/engine.cpp` の `Game::gameTurn` / `Game::killPlayer` |
+| `Board`(マップ生成、`finalizeTurn`、`applyActions`、`getInput`、囲み、三角形の取得) | `Board` |
+| `Node` / `Edge` / `Triangle` | `Board` のメソッド(`bfs`、`ownerOf`、`isCrossing`、`canUse`、`use`、`capture` …) |
+| `Task.parseTask` と各 `*Task`(`canApply`、`apply`、優先度、コスト、必要リーグ) | `parseTask`、`Board::canApply` / `apply`、`Task` |
+| `TaskManager` | `TaskManager` |
+| `Player.popErrors` | `Board::popErrors` |
+| `java.util.Random` | `src/java_random.hpp` |
+| ゲームのログ形式 | `src/cglog.cpp` |
+| bot のプロセス | `src/process.cpp`(Windows は CreateProcess、Linux は fork) |
+
+移植で特に合わせたところ:
+
+- 1 ターンの流れ: 確定処理(囲み → 三角形の取得を、起きなくなるまで 1 フレームずつ)→ 得点 → 入力 → コマンドの処理。コマンドは ATTACK → MOVE → SPAWN → ADD_PATH → REMOVE_PATH の順に 1 フレームずつ処理し、ATTACK / ADD_PATH / REMOVE_PATH は 1 フレームに 1 人 1 つずつ。ADD_PATH は距離の短い順。それぞれ審判と同じく 200 ターンの上限を 1 つずつ延ばす
+- 囲みは 1 ターンに 1 回だけ。囲みが起きたフレームでは三角形の取得をしない
+- 取った三角形はそのターンの得点のあとから使える(`initialOwner`)。使った三角形は持ち主がいなくなり、3 つの角から自分のユニットがいなくなるまで取り直せない
+- 道の追加・削除で三角形を計算し直すとき、残った三角形は状態(持ち主など)を引き継ぐ。コマンドが指している三角形は、消えた後も同じもの(Java のオブジェクトの参照)として扱う
+- summary は Java の `HashMap` の並び順で出す(順番まで一致する)。エラーは同じ種類が 4 つ以上なら 2 つ + 「n more errors of that type」
+- 負け: ユニットも三角形も無い、ユニット 1 つで三角形なし・点で負けている、相手が三角形の 80% 以上、時間切れ、未知のコマンド。負けた側は -1 点
+- `MOVE` は 1 ターンに 1 歩。目的地からの BFS 距離が縮む隣の家のうち、番号の最も小さい家へ進む。`LINE` / `RECT` / `CIRCLE` / `TEXT` / `MSG` / `WAIT` は受け付けて何もしない
+
+## 分かっている違い
+
+- **ADD_PATH に存在しない家の番号を書いた場合**: 審判は `canConnect(null, …)` で例外になる(審判が落ちる)。ここでは「適用できないコマンド」として扱う
+- **時間の計り方**: 入力を書いてから 1 行が返るまでの実時間。CodinGame とは環境も計り方も違うので、`--cg-time` を付けても完全には同じにならない
+- **マップ生成の角度の計算**: `Math.acos` を C++ の `std::acos` にしている。160 度ちょうど付近で結果が変わる可能性はあるが、38 本のログでは違いは出ていない
+- **リーグ 4**: 審判のコードにはレベル 3 と 4 の違いが無い(どちらも全ルール)
+- ログの `frame N agent X` の番号の付け方は CodinGame のログに合わせた(入力のあるターンは答えた人数ぶんのフレーム、それ以外は 1 フレーム)。ビューアー向けの情報(アニメーション、ツールチップの細部)は出さない
+
+## テスト
+
+`tests/` にまとめている。[tests/README.md](tests/README.md) を参照。
