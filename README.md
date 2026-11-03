@@ -4,6 +4,8 @@ CodinGame Fall Challenge 2026 の bot。家と道のマップで三角形を取�
 
 - **ルール**: [rulebook.md](rulebook.md)(日本語のルールブック)
 - **リンク集**: [links.md](links.md)(コンテストのページ、リーダーボード、IDE、API の説明など)
+- **改良リスト**: [roadmap.md](roadmap.md)
+- **レポート**: [E-18 上位プレイヤーとの対戦](reports/2026-11-03_E18_top_players.md)(v1 は Bronze 上位5人に30戦0勝)
 - 審判プログラム: https://github.com/eulerscheZahl/TryAngle-Catch
 
 ## ファイル
@@ -20,8 +22,8 @@ CodinGame Fall Challenge 2026 の bot。家と道のマップで三角形を取�
 
 ## バージョン
 
-| 版 | 内容 | ボス相手のテスト | 提出 | 提出後の順位 |
-|---|---|---|---|---|
-| [v1](versions/v1/README.md) | 三角形を貪欲に取りに行く + 序盤に SPAWN | 7戦7勝 | ✅ 11-03(ID 41619941) | 集計中 |
+| 版 | 内容 | ボス相手のテスト | 上位5人との対戦 | 提出 | 提出後の順位 |
+|---|---|---|---|---|---|
+| [v1](versions/v1/README.md) | 三角形を貪欲に取りに行く + 序盤に SPAWN | 7戦7勝 | 30戦0勝([レポート](reports/2026-11-03_E18_top_players.md)) | ✅ 11-03(ID 41619941) | 集計中 |
 
 提出したバージョンは `versions/` にそのまま残し、書き換えない(変更は新しいバージョンで行う)。
