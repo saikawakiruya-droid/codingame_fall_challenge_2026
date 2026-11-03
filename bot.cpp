@@ -3,14 +3,16 @@
 // every function and numbered step below matches the same one in bot.py.
 //
 // Steps of a turn:
+//   0. predict the enemy's moves (steps 1-7 run from the enemy's side)
 //   1. choose ATTACKs (Silver: league level 2)
 //   2. choose triangles to SPAWN from
 //   3. choose houses to guard
 //   4. empty the corners of used triangles so they can be captured again
 //   5. go capture triangles (a corner is taken by standing on it, or by holding all its neighbors)
 //   6. spread the leftover units one by one
-//   7. turn the plan into MOVE commands
-//   8. ATTACK and SPAWN commands
+//   7. local search on each unit's step of this turn (and each SPAWN corner): score the end of the
+//      turn with the referee's rules, against enemy units that stay and against the predicted moves
+//   8. commands
 #include <bits/stdc++.h>
 using namespace std;
 
