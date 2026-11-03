@@ -1,7 +1,8 @@
 # Builds simulator\build\sim.exe with g++ (WinLibs MinGW-w64, installed by winget).
 #   powershell -ExecutionPolicy Bypass -File simulator\build.ps1
 # The bots can be built too:  -Bot ..\bot.cpp -Out build\bot_v1.exe
-param([string]$Bot = "", [string]$Out = "")
+# Engine unit tests:          -Tests  (build\engine_tests.exe)
+param([string]$Bot = "", [string]$Out = "", [switch]$Tests)
 $ErrorActionPreference = "Stop"
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 
@@ -27,6 +28,8 @@ try {
     if ($Bot) {
         if (-not $Out) { $Out = "build\bot.exe" }
         & "$bin\g++.exe" -O2 -std=c++17 -o $Out $Bot -static
+    } elseif ($Tests) {
+        & "$bin\g++.exe" -O2 -std=c++17 -Wall -o build\engine_tests.exe tests\engine_tests.cpp src\engine.cpp -static
     } else {
         & "$bin\g++.exe" -O2 -std=c++17 -Wall -o build\sim.exe src\engine.cpp src\process.cpp src\cglog.cpp src\main.cpp -static
     }

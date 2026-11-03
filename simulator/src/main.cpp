@@ -264,7 +264,8 @@ int cmdMatch(const Args& a) {
         maxMsA = std::max(maxMsA, r.maxMs[seatA]);
         maxMsB = std::max(maxMsB, r.maxMs[1 - seatA]);
         std::string who = r.loser < 0 ? "" : (r.loser == seatA ? "A " : "B ");
-        endings[r.loser < 0 ? "turn limit (" + w + " won)" : who + r.reason]++;
+        endings[r.loser < 0 ? (w == "draw" ? std::string("turn limit, draw") : "turn limit, " + w + " won")
+                            : who + r.reason]++;
         if (csv)
             csv << r.seed << "," << seatA << "," << sa << "," << sb << "," << w << ",\"" << r.reason << "\","
                 << (r.loser < 0 ? "" : (r.loser == seatA ? "A" : "B")) << "," << r.turns << "," << r.frames << ","
