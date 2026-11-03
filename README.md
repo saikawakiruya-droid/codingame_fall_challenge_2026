@@ -3,6 +3,7 @@
 CodinGame Fall Challenge 2026 の bot。家と道のマップで三角形を取り合う陣取りゲーム。
 
 - **ルール**: [rulebook.md](rulebook.md)(日本語のルールブック)
+- **リンク集**: [links.md](links.md)(コンテストのページ、リーダーボード、IDE、API の説明など)
 - 審判プログラム: https://github.com/eulerscheZahl/TryAngle-Catch
 
 ## ファイル
