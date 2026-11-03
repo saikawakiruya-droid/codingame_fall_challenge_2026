@@ -82,3 +82,4 @@ v1 の後に検討する改良点と、その進み具合。状態は `未着手
 | 2026-11-03 | v2(A-1・A-2・A-4・A-5 + 複数 SPAWN + 囲まれにくい置き方)を Opus で作業中。E-17 シミュレーターも作業中(ビルド環境を準備中) |
 | 2026-11-03 | E-17 シミュレーター完成(ログ 38/38 一致)。feature/local_simulator を develop にマージ |
 | 2026-11-03 | v2 完成、feature/v2_rule_aware を develop にマージ。上位プレイヤーの調査 E-21 を Sonnet で実施中 |
+| 2026-11-03 | 練習相手の bot 12種類が完成し、feature/sparring_bots を develop にマージ。v2 と対戦: リーグ1で全12種類と各20戦、リーグ3で4種類と各20戦。負けは spawn_spam の seed 10 の2戦のみ(18勝2敗)、ほかは全勝(v1 は spawn_spam に 7勝3敗)。詳細は sparring/README.md |
