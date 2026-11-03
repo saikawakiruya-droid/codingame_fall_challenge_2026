@@ -36,11 +36,12 @@ def spawn_all(st, orders, goals=None):
 # ---------------------------------------------------------------------------
 
 def no_spawn(st, orders, ctx):
-    # 持っている三角形の角は守る(相手の脅威+1 まで残す)
+    # 取った三角形は角を離れても自分のまま(相手が3つの角を取るまで)。
+    # そこで、相手が近くにいる角だけ守り(相手の脅威+1 まで残す)、残りは次の三角形へ
     for t in st.my_tris():
         for c in t.corners:
-            keep = min(orders.free[c], max(1, st.threat(c) + 1))
-            orders.reserve(c, keep)
+            if st.threat(c) > 0:
+                orders.reserve(c, min(orders.free[c], st.threat(c) + 1))
     greedy_capture(st, orders)
 
 
@@ -172,6 +173,14 @@ def surround(st, orders, ctx):
     target = None
     for _, h in plans:
         target = h
+        # 隣の家にすでにいる分は、そこに残す(他の隣へ引き抜かない)
+        for v in st.adj[h]:
+            keep = min(pool.get(v, 0), st.ou[v] + 1)
+            if keep:
+                orders.reserve(v, keep)
+                pool[v] -= keep
+                if pool[v] == 0:
+                    del pool[v]
         for v in st.adj[h]:
             while have[v] <= st.ou[v] and pool:
                 p = min(pool, key=lambda x: (st.dist[x][v], x))
@@ -197,13 +206,15 @@ def surround(st, orders, ctx):
         orders.msg = f"surround {target}"
         goals = list(st.adj[target])
     else:
-        # 相手が見えない時は、相手のいそうな方(相手の三角形)へ
-        corners = {c for t in st.op_tris() for c in t.corners}
-        for p, k in list(pool.items()):
-            dest = nearest(st, p, corners - {p})
+        # まだ囲めるだけの数がない時は、数を増やすために三角形を取る(取れば SPAWN できる)。
+        # 余りは相手のユニットの方へ寄せておく
+        greedy_capture(st, orders, pool, leftover=None)
+        ops = st.op_houses()
+        for p, k in free_pool(orders).items():
+            dest = nearest(st, p, [h for h in ops if h != p])
             if dest is not None:
                 orders.move(p, dest, k)
-        goals = list(corners)
+        goals = ops
     # SPAWN は目標に近い角で
     spawn_all(st, orders, goals or None)
 
@@ -286,14 +297,29 @@ def random_bot(st, orders, ctx):
             orders.spawn(t, rng.choice(t.corners))
 
 
+# ATTACK / ADD_PATH / REMOVE_PATH は角から1体ずつ、計3体を使う。
+# 最初の3体だけの時に使うと全滅して負けるので、使った後も3体以上残る時だけ使う
+MIN_UNITS_FOR_SPECIAL = 6
+
+
+def grow_if_small(st, orders):
+    """ユニットが少ないうちは、持っている三角形で SPAWN して数を増やす(10〜12 共通)。"""
+    if st.total_my_units() < MIN_UNITS_FOR_SPECIAL:
+        spawn_all(st, orders)
+
+
 # ---------------------------------------------------------------------------
 # 10. ATTACK ばかり(レベル2以上): 相手ユニットの多い家に ATTACK
 # ---------------------------------------------------------------------------
 
 def attack_spam(st, orders, ctx):
+    grow_if_small(st, orders)
     # 使える三角形すべてで、届く範囲の一番相手が多い家を撃つ
     hit = set()
-    for t in sorted(st.my_tris(), key=lambda t: t.corners):
+    tris = st.my_tris() if st.total_my_units() >= MIN_UNITS_FOR_SPECIAL else []
+    for t in sorted(tris, key=lambda t: t.corners):
+        if st.total_my_units() - 3 * len(hit) - 3 < 3:
+            break
         cand = [h for h in st.tri_neighbors(t) if st.ou[h] > 0 and h not in hit]
         if not cand:
             continue
@@ -318,8 +344,10 @@ def _edge_tris(st, a, b):
 
 
 def remove_path(st, orders, ctx):
+    grow_if_small(st, orders)
     best = None
-    for t in st.my_tris():
+    tris = st.my_tris() if st.total_my_units() >= MIN_UNITS_FOR_SPECIAL else []
+    for t in tris:
         for a in t.corners:
             for b in st.adj[a]:
                 if b in t.corners:
@@ -351,9 +379,11 @@ def remove_path(st, orders, ctx):
 # ---------------------------------------------------------------------------
 
 def add_path(st, orders, ctx):
+    grow_if_small(st, orders)
     linkable = {(min(a, b), max(a, b)) for a, b in st.linkable}
     best = None
-    for t in st.my_tris():
+    tris = st.my_tris() if st.total_my_units() >= MIN_UNITS_FOR_SPECIAL else []
+    for t in tris:
         for a in t.corners:
             for x, y in linkable:
                 if a not in (x, y):
