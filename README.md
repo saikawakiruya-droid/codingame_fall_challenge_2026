@@ -1,0 +1,26 @@
+# Fall Challenge 2026 (CodinGame)
+
+CodinGame Fall Challenge 2026 の bot。家と道のマップで三角形を取り合う陣取りゲーム。
+
+- **ルール**: [rulebook.md](rulebook.md)(日本語のルールブック)
+- 審判プログラム: https://github.com/eulerscheZahl/TryAngle-Catch
+
+## ファイル
+
+| ファイル | 内容 |
+|---|---|
+| `bot.cpp` | 最新版(提出用、C++) |
+| `bot.py` | 最新版(読む用、Python。`bot.cpp` と同じロジック) |
+| `run_test.py` | API でテストゲームを回す: `python run_test.py [回数] [相手] [cpp\|py] [seed]` |
+| `versions/vN/` | 各バージョンのコードと、戦略・分かったこと・結果 |
+| `logs/` | テストゲームのログ(git に入れない) |
+
+トークンは `~/.config/codingame/token` から読む(このフォルダには置かない)。
+
+## バージョン
+
+| 版 | 内容 | ボス相手のテスト | 提出 | 提出後の順位 |
+|---|---|---|---|---|
+| [v1](versions/v1/README.md) | 三角形を貪欲に取りに行く + 序盤に SPAWN | 7戦7勝 | ✅ 11-03(ID 41619941) | 集計中 |
+
+提出したバージョンは `versions/` にそのまま残し、書き換えない(変更は新しいバージョンで行う)。
