@@ -15,6 +15,7 @@ CodinGame Fall Challenge 2026 の bot。家と道のマップで三角形を取�
 | `bot.cpp` | 最新版(提出用、C++) |
 | `bot.py` | 最新版(読む用、Python。`bot.cpp` と同じロジック) |
 | `run_test.py` | API でテストゲームを回す: `python run_test.py [回数] [相手] [cpp\|py] [seed]` |
+| `sparring/` | 練習相手の bot(偏った行動をとる12種類。C++ 版で対戦テスト、Python 版は読む用)。[sparring/README.md](sparring/README.md) |
 | `versions/vN/` | 各バージョンのコードと、戦略・分かったこと・結果 |
 | `simulator/` | 手元で bot どうしを対戦させるシミュレーター(審判と同じルール、C++)。[使い方](simulator/README.md) |
 | `logs/` | テストゲームのログ(git に入れない) |
