@@ -37,33 +37,23 @@ static int W_NEAR = 1;    // a triangle we could take next turn (each corner our
 static int CAP_THREAT = 1;  // 1: units sent to a corner also match the enemy units next to it
 static int W_DIST = 2;    // one step between a unit and its planned target
 static int SEARCH_MS = 30;
+static int W_PRED = 10;     // weight (x10) of the score against the predicted enemy moves (0: no prediction)
+static int PRED_SHARE = 30; // percent of the time budget used to predict the enemy
 
 struct Tri {
     int c[3];
     int owner, meCan, opCan;
 };
 
-struct Game {
-    int n, turn;
-    int myScore, opScore;
+// one turn of input
+struct Input {
+    int n, myScore, opScore;
     vector<int> mu, ou;
     vector<vector<int>> adj;
     vector<Tri> tris;
-    vector<vector<int>> dist, trisOf, pd;
-    vector<int> opd;
-    vector<bool> trap, danger;
-    int myUnits, opUnits;
-    // plan in progress
-    vector<int> freeU, have;
-    vector<bool> forbidden;
-    vector<pair<int, int>> moves;
-    vector<int> spawns;
-    vector<bool> usedTri;
-    vector<pair<int, int>> attacks;  // (triangle, target)
 
-    bool read(int n_, int turn_) {
+    bool read(int n_) {
         n = n_;
-        turn = turn_;
         if (!(cin >> myScore >> opScore)) return false;
         mu.assign(n, 0);
         ou.assign(n, 0);
@@ -93,6 +83,44 @@ struct Game {
             int a, b;
             cin >> a >> b;
         }
+        return true;
+    }
+};
+
+struct Game {
+    int n, turn;
+    int myScore, opScore;
+    vector<int> mu, ou;
+    vector<vector<int>> adj;
+    vector<Tri> tris;
+    vector<vector<int>> dist, trisOf, pd;
+    vector<int> opd;
+    vector<bool> trap, danger;
+    int myUnits, opUnits;
+    // plan in progress
+    vector<int> freeU, have;
+    vector<bool> forbidden;
+    vector<pair<int, int>> moves;
+    vector<int> spawns;
+    vector<bool> usedTri;
+    vector<pair<int, int>> attacks;  // (triangle, target)
+
+    // set up from the input; swap = true looks at the board from the enemy's side
+    // (used to predict the enemy's moves of this turn)
+    void init(const Input &in, int turn_, bool swap) {
+        n = in.n;
+        turn = turn_;
+        myScore = swap ? in.opScore : in.myScore;
+        opScore = swap ? in.myScore : in.opScore;
+        mu = swap ? in.ou : in.mu;
+        ou = swap ? in.mu : in.ou;
+        adj = in.adj;
+        tris = in.tris;
+        if (swap)
+            for (auto &t : tris) {
+                if (t.owner != -1) t.owner = 1 - t.owner;
+                swap_(t.meCan, t.opCan);
+            }
 
         // all-pairs BFS distances
         dist.assign(n, vector<int>(n, INF));
@@ -143,7 +171,11 @@ struct Game {
         spawns.clear();
         attacks.clear();
         usedTri.assign(tris.size(), false);
-        return true;
+    }
+    static void swap_(int &a, int &b) {
+        int t = a;
+        a = b;
+        b = t;
     }
 
     // ---- small helpers ----
@@ -670,16 +702,25 @@ struct Game {
     vector<int> reach, supply;
     vector<bool> attackable;
 
-    // score of the end of the turn (bigger is better)
+    // score of the end of the turn (bigger is better): against enemy units that stay, plus (when we
+    // have a prediction) against the predicted enemy moves
+    vector<int> opPred;  // predicted enemy units at the end of this turn (empty: no prediction)
     long long evaluate() {
         vector<int> my(n, 0), op(n, 0);
-        long long score = 0;
+        long long base = 0;
         for (auto &u : units) {
             my[u.at]++;
-            score -= (long long)W_DIST * dist[u.at][u.target];
+            base -= (long long)W_DIST * dist[u.at][u.target];
         }
         for (size_t k = 0; k < spawns.size(); k++) my[tris[spawns[k]].c[spawnAt[k]]]++;
         for (int h = 0; h < n; h++) op[h] = attacked[h] ? 0 : ou[h];
+        long long s = base + evalWith(my, op, true);
+        if (!opPred.empty()) s += (long long)W_PRED * evalWith(my, opPred, false) / 10;
+        return s;
+    }
+
+    long long evalWith(const vector<int> &my, const vector<int> &op, bool withRisk) {
+        long long score = 0;
         // surrounded units die (once per turn)
         vector<char> advMe(n), advOp(n);
         for (int h = 0; h < n; h++) {
@@ -766,7 +807,7 @@ struct Game {
         // more enemy units than ours (from v and its neighbors), and the enemy units around are enough
         // for all the neighbors together
         int risky = 0;
-        if (W_RISK > 0 && RISK_MODE == 0)
+        if (withRisk && W_RISK > 0 && RISK_MODE == 0)
             for (int h = 0; h < n; h++) {
                 if (my2[h] == 0 || adj[h].empty()) continue;
                 bool all = true;
@@ -780,7 +821,7 @@ struct Game {
                 }
                 if (all) risky += my2[h];
             }
-        if (W_RISK > 0 && RISK_MODE == 1)
+        if (withRisk && W_RISK > 0 && RISK_MODE == 1)
             for (int h = 0; h < n; h++) {
                 if (my2[h] == 0 || adj[h].empty()) continue;
                 bool all = true;
@@ -796,7 +837,7 @@ struct Game {
             }
         // ATTACK next turn: a stack next to an enemy triangle that can attack loses everything
         int exposed = 0;
-        if (W_ATKR > 0)
+        if (withRisk && W_ATKR > 0)
             for (int h = 0; h < n; h++)
                 if (attackable[h] && my2[h] > 2) exposed += my2[h] - 2;
         score += (long long)W_TRI * (held - theirs) + (long long)W_READY * ready + (long long)W_HOUSE * houses +
@@ -807,8 +848,19 @@ struct Game {
 
     // sweeps: for each unit (then each SPAWN), take the option that raises the score most;
     // repeat until nothing improves or the time is up
-    void step7Refine(chrono::steady_clock::time_point deadline) {
+    // all the steps (used for the enemy prediction)
+    void planUntil(chrono::steady_clock::time_point deadline) {
+        step1Attacks();
+        step2ChooseSpawns();
+        step3Guards();
+        step4Recycle();
+        step5Capture();
+        step6Leftover();
         buildUnits();
+        step7Refine(deadline);
+    }
+
+    void step7Refine(chrono::steady_clock::time_point deadline) {
         long long cur = sweep(deadline);
         // then, until the time is up: change 2 or 3 units at once (moves that only pay off together,
         // like holding all the neighbors of a corner); keep the change if the score goes up
@@ -886,6 +938,24 @@ struct Game {
         return cur;
     }
 
+    // where this side's units will be at the end of the turn (for the enemy prediction):
+    // units[k] with its start house, and the SPAWN corners
+    vector<pair<int, int>> endPositions() {
+        vector<pair<int, int>> r;
+        for (auto &u : units) r.push_back({u.from, u.at});
+        for (size_t k = 0; k < spawns.size(); k++) {
+            int c = tris[spawns[k]].c[spawnAt[k]];
+            r.push_back({-1, c});
+        }
+        return r;
+    }
+    // our ATTACKs kill the enemy units that start on the attacked houses
+    void setPrediction(const vector<pair<int, int>> &enemyEnd) {
+        opPred.assign(n, 0);
+        for (auto &[from, at] : enemyEnd)
+            if (from < 0 || !attacked[from]) opPred[at]++;
+    }
+
     // ---- 8. commands ----
     vector<string> step8Commands() {
         vector<string> cmds;
@@ -927,7 +997,8 @@ int main(int argc, char **argv) {
                                 {"W_KILL", &W_KILL}, {"W_LOSS", &W_LOSS},   {"W_RISK", &W_RISK},
                                 {"W_DIST", &W_DIST}, {"SEARCH_MS", &SEARCH_MS}, {"W_ATKR", &W_ATKR}, {"RISK_MODE", &RISK_MODE},
                                 {"RECYCLE_COST", &RECYCLE_COST}, {"RISKY_COST", &RISKY_COST}, {"UNIT_GAIN_DIV", &UNIT_GAIN_DIV},
-                                {"DEMAND_MUL", &DEMAND_MUL}, {"ATTACK_MIN", &ATTACK_MIN}, {"MAX_STACK", &MAX_STACK}, {"W_NEAR", &W_NEAR}, {"CAP_THREAT", &CAP_THREAT}};
+                                {"DEMAND_MUL", &DEMAND_MUL}, {"ATTACK_MIN", &ATTACK_MIN}, {"MAX_STACK", &MAX_STACK}, {"W_NEAR", &W_NEAR}, {"CAP_THREAT", &CAP_THREAT},
+                                {"W_PRED", &W_PRED}, {"PRED_SHARE", &PRED_SHARE}};
     for (int i = 1; i < argc; i++) {
         string a = argv[i];
         size_t eq = a.find('=');
@@ -942,16 +1013,30 @@ int main(int argc, char **argv) {
     int turn = 0;
     while (true) {
         turn++;
-        Game g;
-        if (!g.read(n, turn)) return 0;
+        Input in;
+        if (!in.read(n)) return 0;
         auto start = chrono::steady_clock::now();
+        int budget = turn == 1 ? 400 : SEARCH_MS;
+        vector<pair<int, int>> enemyEnd;
+        bool predict = W_PRED > 0;
+        if (predict) {
+            // 0. predict the enemy: plan its turn with the same steps, from its side
+            Game e;
+            e.init(in, turn, true);
+            e.planUntil(start + chrono::milliseconds(budget * PRED_SHARE / 100));
+            enemyEnd = e.endPositions();
+        }
+        Game g;
+        g.init(in, turn, false);
         g.step1Attacks();
         g.step2ChooseSpawns();
         g.step3Guards();
         g.step4Recycle();
         g.step5Capture();
         g.step6Leftover();
-        g.step7Refine(start + chrono::milliseconds(turn == 1 ? 400 : SEARCH_MS));
+        g.buildUnits();
+        if (predict) g.setPrediction(enemyEnd);
+        g.step7Refine(start + chrono::milliseconds(budget));
         vector<string> cmds = g.step8Commands();
         string out;
         for (size_t i = 0; i < cmds.size(); i++) out += (i ? ";" : "") + cmds[i];
