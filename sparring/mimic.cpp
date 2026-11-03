@@ -55,7 +55,7 @@ struct Style {
 static const Style STYLES[] = {
     {"mimic_spawner", "GlobeMaster17・Arnaud.Net 型: 持っている三角形をほぼ全部 SPAWN", SPAWN_ALL, 2.0, 2, 0.0, 0.0},
     {"mimic_banker", "Shymohn・orangebird 型: 7個以下は全部 SPAWN、8個以上で点を貯める", SPAWN_BANK, 2.0, 2, 0.0, 2.0},
-    {"mimic_full_corner", "metwesse 型: 3つの角すべてにユニットがいる三角形だけ SPAWN", SPAWN_FULL, 0.5, 4, 12.0, 2.0},
+    {"mimic_full_corner", "metwesse 型: 角にユニットがいる三角形だけ SPAWN、ユニットは固めて置く", SPAWN_FULL, 0.5, 4, 12.0, 0.0},
 };
 
 // 評価の重み(全 style 共通)
@@ -77,6 +77,7 @@ static const double W_DIST = 1.5;       // まだ自分のものでない家ま�
 static const double W_PLAN = 20;        // 計画の行き先までの距離 1あたり(ユニットごと、減点)
 static const double PLAN_MAX_COST = 40; // 計画: これより高くつく三角形は狙わない
 static const int BANK_LIMIT = 8;        // banker: 持っている三角形がこの数以上なら貯める
+static const int FULL_MIN = 2;          // full_corner: 角にユニットがいる数がこれ以上なら SPAWN
 static const int BANK_ALL = 3;          // banker: 持っている三角形がこの数以下なら全部 SPAWN
 static const int SPAWNER_LATE_TURN = 20;  // spawner: このターンから 4つに3つだけ SPAWN
 static const double CLOSE_OUT = 0.6;    // 全三角形のこの割合以上を持ったら SPAWN をやめて 80% 支配を狙う
@@ -235,7 +236,7 @@ static vector<int> chooseSpawns(const State& st, const Style& style) {
         // 3-4 full_corner: 3つの角すべてに自分のユニットがいる三角形だけ
         for (int i : mine) {
             const auto& c = st.tris[i].c;
-            if (st.mu[c[0]] > 0 && st.mu[c[1]] > 0 && st.mu[c[2]] > 0) r.push_back(i);
+            if ((st.mu[c[0]] > 0) + (st.mu[c[1]] > 0) + (st.mu[c[2]] > 0) >= FULL_MIN) r.push_back(i);
         }
     }
     return r;
