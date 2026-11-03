@@ -83,6 +83,8 @@ Shymohn、GlobeMaster17、Arnaud.Net、orangebird、metwesse の各6戦。詳細
 |---|---|---|---|---|---|
 | 11-03 13:35 | 0% | 227 / 303 | 111 / 188 | 0.00 | 47位、18.93 |
 
+Bronze から Silver に昇格(11-03 18:02 頃 日本時間。league_history では Silver 入りが 2026-11-03T09:02Z)。最終スコアは v2 の提出で上書きされたため未記録。
+
 昇格の条件: ボスより上の順位になること(`rank_above_boss`)
 
 ## 次に試したいこと
