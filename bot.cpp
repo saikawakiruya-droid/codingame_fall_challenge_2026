@@ -34,10 +34,11 @@ static int RISK_MODE = 0;  // 0: one enemy group per neighbor, 1: all enemy unit
 static int W_RISK = 2;    // one of our units the enemy could surround with its moves of this turn
 static int W_ATKR = 3;    // one unit above 2 in a house an enemy triangle could ATTACK next turn
 static int W_NEAR = 1;    // a triangle we could take next turn (each corner ours or next to our unit)
+static int NEAR_MISSING = 2;  // W_NEAR counts triangles with at most this many corners not ours yet
 static int CAP_THREAT = 1;  // 1: units sent to a corner also match the enemy units next to it
 static int W_DIST = 2;    // one step between a unit and its planned target
 static int SEARCH_MS = 30;
-static int W_PRED = 10;     // weight (x10) of the score against the predicted enemy moves (0: no prediction)
+static int W_PRED = 30;     // weight (x10) of the score against the predicted enemy moves (0: no prediction)
 static int TIME_LOG = 0;   // local tests: print the time of each turn to stderr
 static int PRED_SHARE = 30; // percent of the time budget used to predict the enemy
 
@@ -715,9 +716,11 @@ struct Game {
         }
         for (size_t k = 0; k < spawns.size(); k++) my[tris[spawns[k]].c[spawnAt[k]]]++;
         for (int h = 0; h < n; h++) op[h] = attacked[h] ? 0 : ou[h];
-        long long s = base + evalWith(my, op, true);
-        if (!opPred.empty()) s += (long long)W_PRED * evalWith(my, opPred, false) / 10;
-        return s;
+        // weighted mean of the two, so the scale stays the same as with one board
+        // (scaled by 10 + W_PRED instead of divided, to keep every point of difference)
+        long long s = evalWith(my, op, true);
+        if (opPred.empty()) return base + s;
+        return base * (10 + W_PRED) + s * 10 + (long long)W_PRED * evalWith(my, opPred, false);
     }
 
     long long evalWith(const vector<int> &my, const vector<int> &op, bool withRisk) {
@@ -788,8 +791,13 @@ struct Game {
             // can we take it next turn? every corner ours already, or one of our units next to it
             if (W_NEAR > 0 && o != 0 && (canMe || emptyMe)) {
                 bool near = true;
+                int missing = 0;
                 for (int c : t.c) {
                     if (own[c] == 0) continue;
+                    if (++missing > NEAR_MISSING) {
+                        near = false;
+                        break;
+                    }
                     bool any = false;
                     for (int v : adj[c])
                         if (my2[v] > 0) {
@@ -999,7 +1007,7 @@ int main(int argc, char **argv) {
                                 {"W_DIST", &W_DIST}, {"SEARCH_MS", &SEARCH_MS}, {"W_ATKR", &W_ATKR}, {"RISK_MODE", &RISK_MODE},
                                 {"RECYCLE_COST", &RECYCLE_COST}, {"RISKY_COST", &RISKY_COST}, {"UNIT_GAIN_DIV", &UNIT_GAIN_DIV},
                                 {"DEMAND_MUL", &DEMAND_MUL}, {"ATTACK_MIN", &ATTACK_MIN}, {"MAX_STACK", &MAX_STACK}, {"W_NEAR", &W_NEAR}, {"CAP_THREAT", &CAP_THREAT},
-                                {"W_PRED", &W_PRED}, {"PRED_SHARE", &PRED_SHARE}, {"TIME_LOG", &TIME_LOG}};
+                                {"W_PRED", &W_PRED}, {"PRED_SHARE", &PRED_SHARE}, {"TIME_LOG", &TIME_LOG}, {"NEAR_MISSING", &NEAR_MISSING}};
     for (int i = 1; i < argc; i++) {
         string a = argv[i];
         size_t eq = a.find('=');
