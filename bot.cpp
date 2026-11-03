@@ -22,7 +22,7 @@ static int RISKY_COST = 8;     // same, for a triangle in danger (it may be take
 static int UNIT_GAIN_DIV = 3;  // one unit earns about (remaining turns) / 3 points
 static int DEMAND_MUL = 3;     // "enough units" = 3 * (capturable triangles + enemy units)
 static const bool USE_ATTACK = true; // Silver (level 2) allows ATTACK
-static int ATTACK_MIN = 3;     // attack a house with at least this many enemy units
+static int ATTACK_MIN = 4;     // attack a house with at least this many enemy units
 static int MAX_STACK = 3;      // leftover units: at most this many going to the same house
 // weights of the end-of-turn score (step 7). Not const: a local test can override them, e.g. "W_RISK=0"
 static int W_TRI = 10;    // a triangle we hold (minus one the enemy takes)
@@ -34,6 +34,7 @@ static int RISK_MODE = 0;  // 0: one enemy group per neighbor, 1: all enemy unit
 static int W_RISK = 2;    // one of our units the enemy could surround with its moves of this turn
 static int W_ATKR = 3;    // one unit above 2 in a house an enemy triangle could ATTACK next turn
 static int W_NEAR = 1;    // a triangle we could take next turn (each corner ours or next to our unit)
+static int CAP_THREAT = 1;  // 1: units sent to a corner also match the enemy units next to it
 static int W_DIST = 2;    // one step between a unit and its planned target
 static int SEARCH_MS = 30;
 
@@ -173,7 +174,7 @@ struct Game {
         return k;
     }
     bool safe(int i) { return dangerCorners(i) < 2; }
-    int needCap(int h) { return max({1, ou[h] + 1, threat(h)}); }
+    int needCap(int h) { return CAP_THREAT ? max({1, ou[h] + 1, threat(h)}) : max(1, ou[h] + 1); }
     int needSur(int h) { return max(1, ou[h] + 1); }  // a neighbor held while surrounding a corner
     int needGuard(int h) { return max(1, threat(h) + 1); }
 
@@ -926,7 +927,7 @@ int main(int argc, char **argv) {
                                 {"W_KILL", &W_KILL}, {"W_LOSS", &W_LOSS},   {"W_RISK", &W_RISK},
                                 {"W_DIST", &W_DIST}, {"SEARCH_MS", &SEARCH_MS}, {"W_ATKR", &W_ATKR}, {"RISK_MODE", &RISK_MODE},
                                 {"RECYCLE_COST", &RECYCLE_COST}, {"RISKY_COST", &RISKY_COST}, {"UNIT_GAIN_DIV", &UNIT_GAIN_DIV},
-                                {"DEMAND_MUL", &DEMAND_MUL}, {"ATTACK_MIN", &ATTACK_MIN}, {"MAX_STACK", &MAX_STACK}, {"W_NEAR", &W_NEAR}};
+                                {"DEMAND_MUL", &DEMAND_MUL}, {"ATTACK_MIN", &ATTACK_MIN}, {"MAX_STACK", &MAX_STACK}, {"W_NEAR", &W_NEAR}, {"CAP_THREAT", &CAP_THREAT}};
     for (int i = 1; i < argc; i++) {
         string a = argv[i];
         size_t eq = a.find('=');
