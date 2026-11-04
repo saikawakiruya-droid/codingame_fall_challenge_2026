@@ -399,7 +399,8 @@ TOP_DEFAULTS = dict(
     spawn_min_corners=2,  # SPAWN する三角形: 自分のユニットがいる角の数がこれ以上
     spawn_rule=0,         # 0 = 使える三角形は全部、1 = banker(持っている数が多いと貯める)
     atk_turn=15,          # このターンから ATTACK する(0 = しない)
-    atk_min=3,            # ATTACK する家の相手のユニット数
+    atk_min=4,            # ATTACK する家の相手のユニット数(3 だと本物の2倍撃った)
+    atk_mixed=1,          # 1 = 自分のユニットもいる家(入り混じった家)だけを撃つ
     atk_per_turn=1,       # 1ターンの ATTACK の上限
     w_tri=10, w_ready=4, w_house=1, w_kill=5, w_loss=8,
     w_unsafe=0,           # 行き先の安全条件(R1)を満たさない家のユニット(減点)
@@ -509,6 +510,8 @@ class TopEngine:
                         continue
                     if not any(h in self.adj[c] for c in t["c"]):
                         continue
+                    if P["atk_mixed"] and self.mu[h] == 0:
+                        continue  # 入り混じった家だけ
                     val = self.ou[h] * 2 + (1 if self.mu[h] > 0 else 0)
                     if val > bv:
                         bt, bh, bv = i, h, val

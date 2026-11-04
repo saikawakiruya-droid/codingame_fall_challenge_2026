@@ -557,7 +557,8 @@ namespace top {
 struct Params {
     int spawnMinCorners = 2;  // SPAWN する三角形: 自分のユニットがいる角の数がこれ以上
     int atkTurn = 15;         // このターンから ATTACK する(0 = しない)
-    int atkMin = 3;           // ATTACK する家の相手のユニット数
+    int atkMin = 4;           // ATTACK する家の相手のユニット数(3 だと本物の2倍撃った)
+    int atkMixed = 1;         // 1 = 自分のユニットもいる家(入り混じった家)だけを撃つ(上位は撃つ家の 93%)
     int atkPerTurn = 1;       // 1ターンの ATTACK の数の上限(上位は同じターンに複数発をあまり撃たない)
     int spawnRule = 0;        // 0 = 使える三角形は全部 SPAWN、1 = banker(持っている数が多いと貯める)
     int wTri = 10;            // 持っている三角形(相手に取られるものは −)
@@ -743,6 +744,7 @@ struct Engine {
                         for (int v : adj[c])
                             if (v == h) near = true;
                     if (!near) continue;
+                    if (P.atkMixed && mu[h] == 0) continue;  // 入り混じった家だけ
                     // 入り混じった家(自分のユニットもいる家)を少し優先(上位は 93%)
                     int val = ou[h] * 2 + (mu[h] > 0 ? 1 : 0);
                     if (val > bv) {
@@ -1468,7 +1470,7 @@ static const vector<TopStyle> TOP_STYLES = {
 
 // --set NAME=VALUE で変えられる値の名前
 static map<string, int*> topKnobs(top::Params& p) {
-    return {{"spawnMinCorners", &p.spawnMinCorners}, {"atkTurn", &p.atkTurn}, {"atkMin", &p.atkMin}, {"atkPerTurn", &p.atkPerTurn}, {"spawnRule", &p.spawnRule},
+    return {{"spawnMinCorners", &p.spawnMinCorners}, {"atkTurn", &p.atkTurn}, {"atkMin", &p.atkMin}, {"atkPerTurn", &p.atkPerTurn}, {"atkMixed", &p.atkMixed}, {"spawnRule", &p.spawnRule},
             {"wTri", &p.wTri}, {"wReady", &p.wReady}, {"wHouse", &p.wHouse}, {"wKill", &p.wKill},
             {"wLoss", &p.wLoss}, {"wUnsafe", &p.wUnsafe}, {"wRisk", &p.wRisk}, {"wAtkr", &p.wAtkr},
             {"wNear", &p.wNear}, {"wDist", &p.wDist}, {"wStay", &p.wStay}, {"wPred", &p.wPred},
