@@ -541,10 +541,12 @@ static string decide(const State& st, const Style& style) {
 // Silver 上位型(mimic_silver など)の手順。E-22 の調査(reports/2026-11-03_E22_silver_top_study.md)をもとにした。
 // 盤面の計算と局所探索のしくみは v3(versions/v3/bot.cpp)と同じ形で、上位の動きに合わせて次を変えた:
 //   - SPAWN: 持っている三角形のうち、2つ以上の角に自分のユニットがいるものは全部使う(上位は約 97%)
-//   - 行き先の安全条件(R1): 行き先の隣に「相手が一斉に動いても自分が優勢のまま残る家」が1つもない家に
-//     置くユニットは大きく減点(上位はほぼ守っていて、守った行き先では死亡 0)
-//   - ATTACK: ターン ATK_TURN 以降、相手のユニットが ATK_MIN 体以上いる家に(上位は ターン15 以降、3体以上)
-//   - 相手の動きの予測: 同じ手順を相手の側から行い、その結果との重み付き平均で採点(重みは v3 より大きい)
+//   - ATTACK: ターン atkTurn(15)以降、自分のユニットもいて相手が atkMin(4)体以上いる家に、1ターン1発
+//     (上位は ターン15 以降が 87%、入り混じった家が 93%)
+//   - 相手の動きの予測を2段にする: 「自分を予測して動く相手」を予測する(v3 は「予測なしで動く相手」を予測する)。
+//     採点は「相手が動かない」「2段の予測」「1段の予測」の重み付き平均(10 : wPred 60 : wPred0 30)
+//   - 行き先の安全条件(R1: 行き先の隣に「相手が一斉に動いても自分が優勢のまま残る家」が1つもない家は減点)は
+//     wUnsafe で入れられるが、入れると弱くなったので既定は 0(sparring/README.md)
 // 手順の番号(Python 版 mimic.py と同じ):
 //   S0 相手の動きを予測する   S1 ATTACK を決める   S2 SPAWN する三角形を決める   S3 守る家を決める
 //   S4 使った三角形の角を空ける   S5 三角形を取りに行く   S6 余ったユニットを1体ずつ散らす
@@ -1462,7 +1464,7 @@ struct TopStyle {
 };
 
 static const vector<TopStyle> TOP_STYLES = {
-    {"mimic_silver", "ArturBieniek・DomiKo 型: 持っている三角形をほぼ全部 SPAWN、行き先の安全条件、ターン15から ATTACK", {}},
+    {"mimic_silver", "ArturBieniek・DomiKo 型: 使える三角形は全部 SPAWN、相手の動きを2段で予測、ターン15から ATTACK", {}},
     {"mimic_silver_noattack", "Arnaud.Net 型: mimic_silver と同じで ATTACK しない", {{"atkTurn", 0}}},
     {"mimic_silver_banker", "Shymohn 型: 持っている三角形が多いと SPAWN を控えて点を貯める。ATTACK しない",
      {{"atkTurn", 0}, {"spawnRule", 1}}},
