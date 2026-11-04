@@ -227,9 +227,11 @@ def resolve_bot(spec, name=None):
         return Bot(name or spec, p)
     if spec in ("current", "bot", "bot.cpp"):
         return Bot(name or "current", os.path.join(REPO, "bot.cpp"))
-    if spec in MIMIC:
-        return Bot(name or spec, os.path.join(REPO, "sparring", "mimic.cpp"), f"--style {spec}")
     base = spec.split()[0]
+    if spec in MIMIC or base.startswith("mimic_"):
+        # まね bot のどの style でも(mimic_silver など。"mimic_silver --set wPred0=0" のように引数を足してもよい)
+        return Bot(name or spec.replace(" --set ", "_").replace(" ", "_"),
+                   os.path.join(REPO, "sparring", "mimic.cpp"), f"--style {spec}")
     if base in SPARRING:
         return Bot(name or spec.replace(" --seed ", "_s").replace(" ", "_"),
                    os.path.join(REPO, "sparring", "sparring.cpp"), "--style " + spec)
