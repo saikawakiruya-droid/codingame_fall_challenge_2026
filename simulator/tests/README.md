@@ -8,6 +8,7 @@
 |---|---|
 | `run_tests.py` | まとめて実行する(下の 1〜5) |
 | `engine_tests.cpp` | 審判リポジトリのユニットテスト(`src/test/java/engine/BoardTest.java`)を C++ のエンジンに書き直したもの。ATTACK・ADD_PATH・REMOVE_PATH・二重使用・同時の道の追加など、90 チェック |
+| `thread_check.py` | `sim match` を同じ seed で `--threads 1` と `--threads T`(既定 8)で回し、どちらも最後まで終わり、全試合の結果が一致するかを確かめる(Linux 版の並列実行の不具合の確認用。[../README.md](../README.md) の「Linux 版の並列実行の不具合」) |
 | `random_bot.py` | すべての種類のコマンド(わざと間違ったものも)をランダムに出すテスト用の bot |
 
 ## 実行
@@ -30,6 +31,16 @@ python simulator/tests/run_tests.py [--logs <CodinGame のログのフォルダ>
 2026-11-04 に WSL で実行: ユニットテスト 90 チェック失敗 0、ログの再生 275 / 275 一致、マップ生成 275 / 275 一致、4・5 とも PASS。
 
 一時ファイルは OS の一時フォルダに作り、終わったら消す。
+
+2026-11-04(並列実行の修正後)に WSL で実行: ユニットテスト失敗 0、ログの再生 286 / 288 一致(1 つはゲームのログでない JSON。もう 1 つの `test_916364664_v3.log` は 5 フレームで相手が時間切れになったログで、修正前の sim でも同じく FAIL。修正とは関係ない)、マップ生成 287 / 287 一致、4・5 とも PASS。
+
+### 並列実行の確認
+
+```
+python simulator/tests/thread_check.py [--a v1] [--b v2] [-n 200] [--seed 1] [--league 1] [--threads 8] [--timeout-sec 900]
+```
+
+決まった動きの bot(v1、v2、練習相手、まね bot)で使う。締め切りまで探索する bot(v3 以降)は時間の都合で結果が変わることがある。
 
 ## 2026-11-03 の結果
 
