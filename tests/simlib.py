@@ -156,9 +156,10 @@ def _hash(paths):
 _build_locks = {}
 
 
-def build(label, main_src, extra=(), flags=("-O2", "-std=c++17", "-pthread")):
+def build(label, main_src, extra=(), flags=("-O2", "-std=c++17", "-pthread"), compile_extra=True):
     """main_src(と extra のソース。#include されるものもハッシュに入れる)を WSL の g++ でビルドし、
-    WSL の中の実行ファイルのパスを返す。同じソースのものが既にあれば作り直さない。"""
+    WSL の中の実行ファイルのパスを返す。同じソースのものが既にあれば作り直さない。
+    compile_extra=False なら extra はハッシュに入れるだけ(#include されるソース)。"""
     srcs = [main_src] + list(extra)
     out = f"{cache_dir()}/bin/{label}_{_hash(srcs)}"
     with _lock:
@@ -167,7 +168,7 @@ def build(label, main_src, extra=(), flags=("-O2", "-std=c++17", "-pthread")):
         if wsl_run(["test", "-x", out]).returncode == 0:
             return out
         tmp = f"{out}.tmp{os.getpid()}"
-        compile_srcs = [to_wsl(main_src)] + [to_wsl(s) for s in extra if s.endswith(".cpp")]
+        compile_srcs = [to_wsl(main_src)] + [to_wsl(s) for s in extra if compile_extra and s.endswith(".cpp")]
         print(f"  build {label} ...", flush=True)
         wsl_run(["g++", *flags, "-o", tmp, *compile_srcs], check=True)
         wsl_run(["mv", "-f", tmp, out], check=True)
@@ -185,7 +186,7 @@ def build_sim():
 
 def build_tool(label, cpp):
     """シミュレーターのソースを #include する道具(mimic_compare など)。シミュレーターのソースもハッシュに入れる。"""
-    return build(label, cpp, [s for s in sim_sources()])
+    return build(label, os.path.abspath(cpp), sim_sources(), compile_extra=False)
 
 
 # ---------------------------------------------------------------- bot の指定
