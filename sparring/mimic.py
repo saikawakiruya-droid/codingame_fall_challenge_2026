@@ -1,9 +1,15 @@
-"""まね bot(Python 版、読む用)。Bronze 上位プレイヤーの動きをまねた練習相手。提出用ではない。
+"""まね bot(Python 版、読む用)。Bronze・Silver 上位プレイヤーの動きをまねた練習相手。提出用ではない。
 
 対戦テストには C++ 版(mimic.cpp)を使う。この Python 版は同じロジック・同じ手順の番号で書いた読む用で、
-実行して C++ 版と一致するかは確かめていない。もとにした調査: reports/2026-11-03_E21_top_bots_study.md
+実行して C++ 版と一致するかは確かめていない。
+もとにした調査: reports/2026-11-03_E21_top_bots_study.md(Bronze)、reports/2026-11-03_E22_silver_top_study.md(Silver)
 
-使い方:
+Silver 上位型(下の TopEngine。手順 S0〜S8):
+    python sparring/mimic.py --style mimic_silver           ArturBieniek・DomiKo 型: 使える三角形は全部 SPAWN、ターン15から ATTACK
+    python sparring/mimic.py --style mimic_silver_noattack  Arnaud.Net 型: 同じで ATTACK しない
+    python sparring/mimic.py --style mimic_silver_banker    Shymohn 型: 持っている三角形が多いと点を貯める
+
+Bronze 上位型の使い方(前の版):
     python sparring/mimic.py --style mimic_spawner       GlobeMaster17・Arnaud.Net 型: 持っている三角形をほぼ全部 SPAWN
     python sparring/mimic.py --style mimic_banker        Shymohn・orangebird 型: 序盤は SPAWN、8個以上で点を貯める
     python sparring/mimic.py --style mimic_full_corner   metwesse 型: 角にユニットがいる三角形だけ SPAWN、ユニットは固めて置く

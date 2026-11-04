@@ -1,13 +1,20 @@
-// まね bot(C++ 版)。Bronze 上位プレイヤーの動きをまねた練習相手。提出用ではない。
-// 読む用の Python 版は mimic.py(同じ手順・同じ番号)。もとにした調査: reports/2026-11-03_E21_top_bots_study.md
+// まね bot(C++ 版)。Bronze・Silver 上位プレイヤーの動きをまねた練習相手。提出用ではない。
+// 読む用の Python 版は mimic.py(同じ手順・同じ番号)。
+// もとにした調査: reports/2026-11-03_E21_top_bots_study.md(Bronze)、reports/2026-11-03_E22_silver_top_study.md(Silver)
 //
 // 使い方:
-//   mimic.exe --style mimic_spawner       GlobeMaster17・Arnaud.Net 型: 持っている三角形をほぼ全部 SPAWN
-//   mimic.exe --style mimic_banker        Shymohn・orangebird 型: 序盤は SPAWN、持っている三角形が 8個以上で点を貯める
-//   mimic.exe --style mimic_full_corner   metwesse 型: 角にユニットがいる三角形だけ SPAWN、ユニットは固めて置く
-//   mimic.exe --list
+//   Silver 上位型(下の namespace top。ATTACK を使う。リーグ1で使う時は --no-attack):
+//   mimic --style mimic_silver           ArturBieniek・DomiKo 型: 使える三角形は全部 SPAWN、ターン15から ATTACK
+//   mimic --style mimic_silver_noattack  Arnaud.Net 型: 同じで ATTACK しない
+//   mimic --style mimic_silver_banker    Shymohn 型: 持っている三角形が多いと点を貯める。ATTACK しない
+//   mimic --style mimic_silver --set wPred0=0   調整用に値を変える(名前は top::Params)
+//   Bronze 上位型(前の版。この下の手順1〜6):
+//   mimic --style mimic_spawner       GlobeMaster17・Arnaud.Net 型: 持っている三角形をほぼ全部 SPAWN
+//   mimic --style mimic_banker        Shymohn・orangebird 型: 序盤は SPAWN、持っている三角形が 8個以上で点を貯める
+//   mimic --style mimic_full_corner   metwesse 型: 角にユニットがいる三角形だけ SPAWN、ユニットは固めて置く
+//   mimic --list
 //
-// 1ターンの手順(Python 版と同じ番号):
+// Bronze 上位型の1ターンの手順(Python 版と同じ番号):
 //   手順1  入力を読む
 //   手順2  三角形を分ける(自分の / 取れる / 使ったあと取り直し待ち / 相手の)
 //   手順3  SPAWN する三角形を style ごとに選ぶ
