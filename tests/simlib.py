@@ -250,25 +250,51 @@ CSV_FIELDS = ["seed", "a_seat", "score_a", "score_b", "winner", "end", "loser", 
 
 def run_match(sim, a_cmd, b_cmd, n, seed, league, csv_path, threads=4, log_dir=None, timeouts=None):
     """sim match を WSL で回し、csv_path(Windows / Linux のパス)に 1試合1行の CSV を書いて、その行を返す。
-    timeouts: None(sim の既定 5000/1000ms)、'cg'(CodinGame と同じ 1000/50ms)、(first, turn)。"""
+    timeouts: None(sim の既定 5000/1000ms)、'cg'(CodinGame と同じ 1000/50ms)、(first, turn)。
+
+    並列は「sim match --threads 1 を seed を分けて threads 個同時に動かす」形で行う。sim の --threads 2 以上は、
+    Linux では bot のプロセスを複数のスレッドから同時に fork するため、パイプが別の試合の bot に漏れて
+    試合が終わらなくなることがある(2026-11-04 に総当たりで止まった。simulator/src/process.cpp の Linux 版に
+    Windows 版のような起動の排他が無い)。1プロセス1スレッドなら起きない。"""
+    from concurrent.futures import ThreadPoolExecutor
+    k = max(1, min(threads, n))
+    chunks = [(seed + i * n // k, (i + 1) * n // k - i * n // k) for i in range(k)]
+    chunks = [c for c in chunks if c[1] > 0]
+
+    def one(i, s0, cnt):
+        tmp = f"{csv_path}.part{i}.tmp"
+        args = [sim, "match", "--a", a_cmd, "--b", b_cmd, "-n", str(cnt), "--seed", str(s0), "--league", str(league),
+                "--threads", "1", "--csv", to_wsl(tmp), "--quiet"]
+        if log_dir:
+            args += ["--log-dir", to_wsl(log_dir)]
+        if timeouts == "cg":
+            args += ["--cg-time"]
+        elif timeouts:
+            args += ["--timeout-first", str(timeouts[0]), "--timeout", str(timeouts[1])]
+        try:
+            r = wsl_run(args, cwd=cache_dir(), timeout=3600)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(f"{a_cmd} vs {b_cmd}: seed {s0}〜 が 1時間で終わらない")
+        rows = []
+        if os.path.exists(tmp):
+            with open(tmp, encoding="utf-8") as f:
+                rows = list(csv.DictReader(f))
+            os.remove(tmp)
+        errors = [l for l in (r.stderr or "").splitlines() if l.startswith("error:")]
+        if errors or len(rows) != 2 * cnt:
+            msg = Counter(errors).most_common(3)
+            raise RuntimeError(f"{a_cmd} vs {b_cmd}: seed {s0}〜 {len(rows)} 試合(期待 {2 * cnt})。{msg} "
+                               f"{(r.stdout or '')[-800:]}")
+        return rows
+
+    with ThreadPoolExecutor(len(chunks)) as ex:
+        parts = list(ex.map(lambda x: one(*x), [(i, s0, cnt) for i, (s0, cnt) in enumerate(chunks)]))
+    rows = [r for p in parts for r in p]
     tmp = csv_path + ".tmp"
-    args = [sim, "match", "--a", a_cmd, "--b", b_cmd, "-n", str(n), "--seed", str(seed), "--league", str(league),
-            "--threads", str(threads), "--csv", to_wsl(tmp), "--quiet"]
-    if log_dir:
-        args += ["--log-dir", to_wsl(log_dir)]
-    if timeouts == "cg":
-        args += ["--cg-time"]
-    elif timeouts:
-        args += ["--timeout-first", str(timeouts[0]), "--timeout", str(timeouts[1])]
-    r = wsl_run(args, cwd=cache_dir())
-    errors = [l for l in (r.stderr or "").splitlines() if l.startswith("error:")]
-    rows = []
-    if os.path.exists(tmp):
-        with open(tmp, encoding="utf-8") as f:
-            rows = list(csv.DictReader(f))
-    if errors or len(rows) != 2 * n:
-        msg = Counter(errors).most_common(3)
-        raise RuntimeError(f"{a_cmd} vs {b_cmd}: {len(rows)} 試合(期待 {2 * n})。{msg}\n{(r.stdout or '')[-800:]}")
+    with open(tmp, "w", encoding="utf-8", newline="") as f:
+        wr = csv.DictWriter(f, CSV_FIELDS)
+        wr.writeheader()
+        wr.writerows(rows)
     os.replace(tmp, csv_path)
     return rows
 

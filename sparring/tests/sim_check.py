@@ -79,7 +79,7 @@ def main():
         for old in glob.glob(os.path.join(log_dir, "*.log")):
             os.remove(old)
         me = f"{sparring} --style {style} --seed {args.seed}"
-        cmd = [sim, "match", "--a", me, "--b", opp, "-n", str(args.n), "--quiet",
+        cmd = [sim, "match", "--a", me, "--b", opp, "-n", str(args.n), "--quiet", "--threads", "1",  # 2以上は Linux で止まることがある(simlib.run_match)
                "--seed", str(args.seed), "--league", str(args.league), "--log-dir", simlib.to_wsl(log_dir)]
         res = simlib.wsl_run(cmd, cwd=simlib.cache_dir())
         out = res.stdout
