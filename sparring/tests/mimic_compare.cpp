@@ -50,12 +50,14 @@ public:
         const LogFrame* f = log_.frame(frame);
         if (!f) return false;
         out = f->stdoutLine;
+        std::string mo;
         if (bot_) {
-            std::string mo, me;
+            std::string me;
             double mms = 0;
             if (!botDead_ && !bot_->play(frame, input, firstTurn, mo, me, mms)) botDead_ = true;
-            records.push_back({input, out, botDead_ ? "" : mo, firstTurn});
+            if (botDead_) mo.clear();
         }
+        records.push_back({input, out, mo, firstTurn});
         return true;
     }
     std::vector<Record> records;
@@ -75,6 +77,24 @@ struct TurnInput {
     std::vector<std::vector<int>> dist;
     std::vector<int> mu, ou;  // 家ごとの自分 / 相手のユニット数
     int triCount = 0;
+    int myTris = 0, opTris = 0;  // 持っている三角形の数(自分 / 相手)
+    std::vector<std::array<int, 3>> triC;  // 全三角形の角(入力の順)
+    std::vector<int> triOwner;             // 全三角形の持ち主
+    int myScore = 0, opScore = 0;
+
+    // 家の持ち主(0 = 自分、1 = 相手、-1 = なし)。ルールブック4章
+    int ownerOf(int h) const {
+        if (!adj[h].empty()) {
+            bool a0 = true, a1 = true;
+            for (int v : adj[h]) {
+                if (!(mu[v] > ou[v])) a0 = false;
+                if (!(ou[v] > mu[v])) a1 = false;
+            }
+            if (a0) return 0;
+            if (a1) return 1;
+        }
+        return mu[h] > ou[h] ? 0 : ou[h] > mu[h] ? 1 : -1;
+    }
 };
 
 // n: 家の数(最初のターンの入力で読み、以後はそれを使う)
@@ -88,8 +108,7 @@ TurnInput parseInput(const std::string& input, bool first, int& n) {
             in >> a >> b >> c;
         }
     }
-    int s0, s1;
-    in >> s0 >> s1;
+    in >> t.myScore >> t.opScore;
     std::vector<std::string> tok;
     std::string w;
     while (in >> w) tok.push_back(w);
@@ -118,6 +137,10 @@ TurnInput parseInput(const std::string& input, bool first, int& n) {
         i += 6;
         std::sort(c.begin(), c.end());
         if (owner == 0) t.mine.push_back(c);
+        t.triC.push_back(c);
+        t.triOwner.push_back(owner);
+        t.myTris += owner == 0;
+        t.opTris += owner == 1;
     }
     t.dist.assign(houses, std::vector<int>(houses, 1 << 29));
     for (int s = 0; s < houses; s++) {
@@ -134,6 +157,7 @@ struct Cmds {
     std::map<std::pair<int, int>, int> steps;  // (出発, 1歩目の家) -> 体数
     std::vector<int> moveAmounts;              // MOVE 1回ごとの数
     std::multiset<std::array<int, 3>> spawns;
+    std::vector<int> attackTargets;            // ATTACK の的の家
 };
 
 Cmds parseCmds(const std::string& line, const TurnInput& t) {
@@ -162,6 +186,9 @@ Cmds parseCmds(const std::string& line, const TurnInput& t) {
             if (!(ps >> tri[0] >> tri[1] >> tri[2])) continue;
             std::sort(tri.begin(), tri.end());
             c.spawns.insert(tri);
+        } else if (op == "ATTACK") {
+            int a, b, d, target;
+            if (ps >> a >> b >> d >> target) c.attackTargets.push_back(target);
         }
     }
     return c;
@@ -176,10 +203,22 @@ struct Stats {
     long oneReal = 0, allReal = 0, oneMimic = 0, allMimic = 0;
     long unitsReal = 0, unitsMimic = 0, unitsCommon = 0;
     long destReal = 0, destMimic = 0, destCommon = 0;  // 1歩目の家だけ(出発は問わない)
+    long atkReal = 0, atkMimic = 0, atkCommon = 0;     // ATTACK の数と、的の家の一致
+    int atkTurnSame = 0;                               // ATTACK する / しないが同じだったターン
 
     void add(const Record& r, const TurnInput& t) {
         Cmds a = parseCmds(r.real, t), b = parseCmds(r.mimic, t);
         turns++;
+        atkReal += a.attackTargets.size();
+        atkMimic += b.attackTargets.size();
+        atkTurnSame += a.attackTargets.empty() == b.attackTargets.empty();
+        {
+            std::multiset<int> ta(a.attackTargets.begin(), a.attackTargets.end());
+            for (int x : b.attackTargets) {
+                auto it = ta.find(x);
+                if (it != ta.end()) { atkCommon++; ta.erase(it); }
+            }
+        }
         spawnCountSame += a.spawns.size() == b.spawns.size();
         spawnReal += a.spawns.size();
         spawnMimic += b.spawns.size();
@@ -237,13 +276,75 @@ bool findTop(const std::string& path, int& idx, std::string& name) {
     return false;
 }
 
+// リーグの推定: ATTACK が通っていれば 2(Silver)、却下されていれば 1(Bronze)
+int detectLeague(const CgLog& log) {
+    for (auto& f : log.frames)
+        for (auto& s : f.summary) {
+            if (s.find("not available in your league") != std::string::npos) return 1;
+            if (s.find(" attacked ") != std::string::npos) return 2;
+        }
+    return 1;
+}
+
+// summary の「$p <word> N」を数える(word = surrounded / attacked / captured / spawned)
+int countEvent(const std::vector<std::string>& summary, int p, const std::string& word) {
+    int total = 0;
+    std::string head = "$" + std::to_string(p) + " " + word + " ";
+    for (auto& s : summary) {
+        size_t k = s.find(head);
+        if (k != std::string::npos) total += std::atoi(s.c_str() + k + head.size());
+    }
+    return total;
+}
+
+void printStats(const std::map<std::string, Stats>& by) {
+    printf("| player | games | turns | SPAWN count same | SPAWN/turn real / mimic | owned tri agree | spawned tri match |"
+           " MOVE/turn real / mimic | 1-unit MOVE real / mimic | unit step match | dest house match |"
+           " ATTACK turn same | ATTACK/100 turns real / mimic | ATTACK target match |\n");
+    printf("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n");
+    for (auto& kv : by) {
+        const Stats& s = kv.second;
+        printf("| %s | %d | %d | %s | %s / %s | %s | %s | %s / %s | %s / %s | %s | %s | %s | %s / %s | %s |\n",
+               kv.first.c_str(), s.games, s.turns, pct(s.spawnCountSame, s.turns).c_str(),
+               num(s.spawnReal, s.turns).c_str(), num(s.spawnMimic, s.turns).c_str(),
+               pct(s.ownedAgree, s.ownedTris).c_str(), pct(2.0 * s.spawnCommon, s.spawnReal + s.spawnMimic).c_str(),
+               num(s.moveReal, s.turns).c_str(), num(s.moveMimic, s.turns).c_str(), pct(s.oneReal, s.allReal).c_str(),
+               pct(s.oneMimic, s.allMimic).c_str(), pct(2.0 * s.unitsCommon, s.unitsReal + s.unitsMimic).c_str(),
+               pct(2.0 * s.destCommon, s.destReal + s.destMimic).c_str(), pct(s.atkTurnSame, s.turns).c_str(),
+               num(100.0 * s.atkReal, s.turns).c_str(), num(100.0 * s.atkMimic, s.turns).c_str(),
+               pct(2.0 * s.atkCommon, s.atkReal + s.atkMimic).c_str());
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     std::string bot;
     std::set<std::string> players;
-    int maxTurn = 1 << 30;
-    FILE* dump = nullptr;  // --dump FILE: 持っている三角形 1つずつの行(調査用の CSV)
+    int minTurn = 1, maxTurn = 1 << 30;
+    int leagueOverride = 0;
+    long long sinceGame = 0;  // --since ID: game_id がこれ以上のログだけ
+    long long untilGame = 0;  // --until ID: game_id がこれ以下のログだけ
+    int onlyLeague = 0;       // --only-league N: 推定したリーグが N のログだけ
+    bool trace = false;       // --trace: ターンごとの両者の数字(まね bot なしでも使える)
+    bool traceAvg = false;    // --trace-avg: --trace の数字を、全試合のターンごとの平均で出す(試合ごとの表は出さない)
+    // 平均用: ターン -> 項目ごとの合計。項目は TRACE_COLS の順
+    static const char* TRACE_COLS[] = {"units top", "units me", "tris top", "tris me", "captured top", "captured me",
+                                       "SPAWN top", "SPAWN me", "moved top", "ATTACK top", "ATTACK me", "killed by top ATTACK",
+                                       "surrounded by top", "surrounded by me", "contact", "dist top"};
+    const int NCOL = 16;
+    std::map<int, std::vector<double>> avg;
+    // 取得の中身(--trace-avg、ターン 6〜15): [0 = 上位, 1 = 相手] ごとに
+    //   数 / 相手の三角形を奪った / 前にも自分が取った三角形(回転)/ 角にいる自分のユニット 0〜3 / 一番近い相手のユニットまでの距離 0,1,2,3+
+    long capN[2] = {0, 0}, capSteal[2] = {0, 0}, capAgain[2] = {0, 0}, capOcc[2][4] = {}, capDist[2][4] = {};
+    // ユニットの置き方(ターン 6〜15): [0 = 上位, 1 = 相手][相手と接していない / 接している][1体 / 2体 / 3体 / 4体以上の家にいるユニット数]
+    long stackHist[2][2][4] = {};
+    std::map<int, int> avgN;
+    std::vector<int> splits;  // --split 5,15: ターンの区切りごとに表を分ける
+    std::string topName;      // --top-name S: 名前(起動コマンド)に S を含む座席を上位として扱う
+    int topSeat = -1;         // --top N: 上位プレイヤーの座席を指定(シミュレーターのログ用。名前は起動コマンド)
+    std::string prefix;       // --prefix test_: ファイル名がこれで始まるログだけ(フォルダを渡したとき)
+    FILE* dump = nullptr;     // --dump FILE: 持っている三角形 1つずつの行(調査用の CSV)
     std::vector<std::string> paths;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
@@ -254,14 +355,40 @@ int main(int argc, char** argv) {
             while (std::getline(ss, p, ',')) players.insert(p);
         } else if (a == "--max-turn" && i + 1 < argc) {
             maxTurn = std::stoi(argv[++i]);
+        } else if (a == "--min-turn" && i + 1 < argc) {
+            minTurn = std::stoi(argv[++i]);
+        } else if (a == "--league" && i + 1 < argc) {
+            leagueOverride = std::stoi(argv[++i]);
+        } else if (a == "--only-league" && i + 1 < argc) {
+            onlyLeague = std::stoi(argv[++i]);
+        } else if (a == "--since" && i + 1 < argc) {
+            sinceGame = std::stoll(argv[++i]);
+        } else if (a == "--until" && i + 1 < argc) {
+            untilGame = std::stoll(argv[++i]);
+        } else if (a == "--prefix" && i + 1 < argc) {
+            prefix = argv[++i];
+        } else if (a == "--top" && i + 1 < argc) {
+            topSeat = std::stoi(argv[++i]);
+        } else if (a == "--top-name" && i + 1 < argc) {
+            topName = argv[++i];
+        } else if (a == "--trace") {
+            trace = true;
+        } else if (a == "--trace-avg") {
+            trace = traceAvg = true;
+        } else if (a == "--split" && i + 1 < argc) {
+            std::stringstream ss(argv[++i]);
+            std::string p;
+            while (std::getline(ss, p, ',')) splits.push_back(std::stoi(p));
         } else if (a == "--dump" && i + 1 < argc) {
             dump = fopen(argv[++i], "w");
             if (dump) fprintf(dump, "player,game,turn,owned,tris,my_units,op_units,occupied,occupied_after,real,mimic\n");
-        }
-        else paths.push_back(a);
+        } else
+            paths.push_back(a);
     }
-    if (bot.empty() || paths.empty()) {
-        fprintf(stderr, "usage: mimic_compare --bot \"<command>\" [--players a,b] [--max-turn N] <log or folder> ...\n");
+    if ((bot.empty() && !trace) || paths.empty()) {
+        fprintf(stderr,
+                "usage: mimic_compare --bot \"<command>\" [--players a,b] [--min-turn N] [--max-turn N] [--split 5,15]\n"
+                "                     [--league N] [--only-league N] [--since GAME_ID] [--until GAME_ID] [--prefix P] [--top N] [--trace] <log or folder> ...\n");
         return 2;
     }
     std::vector<std::string> files;
@@ -270,55 +397,216 @@ int main(int argc, char** argv) {
         if (fs::is_directory(fs::u8path(p))) {
             std::vector<std::string> v;
             for (auto& e : fs::directory_iterator(fs::u8path(p)))
-                if (e.is_regular_file() && e.path().extension() == ".log") v.push_back(e.path().u8string());
+                if (e.is_regular_file() && e.path().extension() == ".log" &&
+                    e.path().filename().u8string().rfind(prefix, 0) == 0)
+                    v.push_back(e.path().u8string());
             std::sort(v.begin(), v.end());
             files.insert(files.end(), v.begin(), v.end());
         } else {
             files.push_back(p);
         }
     }
-    std::map<std::string, Stats> by;
+    // ターンの区切り: [minTurn, s1], [s1+1, s2], ..., [sk+1, maxTurn]。区切りがなければ1つ
+    std::vector<std::pair<int, int>> ranges;
+    {
+        int lo = minTurn;
+        for (int x : splits) {
+            ranges.push_back({lo, x});
+            lo = x + 1;
+        }
+        ranges.push_back({lo, maxTurn});
+    }
+    std::vector<std::map<std::string, Stats>> byRange(ranges.size());
     for (auto& path : files) {
-        int top;
+        int top = 0;
         std::string name;
-        if (!findTop(path, top, name)) continue;
-        if (!players.empty() && !players.count(name)) continue;
+        if (topSeat < 0 && topName.empty() && !findTop(path, top, name)) continue;
         CgLog log;
         std::string error;
         if (!readCgLog(path, log, error)) {
             fprintf(stderr, "skip %s: %s\n", path.c_str(), error.c_str());
             continue;
         }
-        BotProcess proc(bot, 0, 0);
-        if (!proc.start()) {
+        if (!topName.empty()) {
+            if (log.agentNames[0].find(topName) != std::string::npos) top = 0;
+            else if (log.agentNames[1].find(topName) != std::string::npos) top = 1;
+            else continue;
+            name = log.agentNames[top];
+        } else if (topSeat >= 0) {
+            top = topSeat;
+            name = log.agentNames[top];
+        }
+        if (!players.empty() && !players.count(name)) continue;
+        if (sinceGame > 0 && std::atoll(log.gameId.c_str()) < sinceGame) continue;
+        if (untilGame > 0 && std::atoll(log.gameId.c_str()) > untilGame) continue;
+        int league = leagueOverride > 0 ? leagueOverride : detectLeague(log);
+        if (onlyLeague > 0 && league != onlyLeague) continue;
+        BotProcess proc(bot.empty() ? std::string("none") : bot, 0, 0);
+        BotProcess* bp = bot.empty() ? nullptr : &proc;
+        if (bp && !proc.start()) {
             fprintf(stderr, "cannot start %s\n", bot.c_str());
             return 1;
         }
         Game g;
         g.board.loadFromParams(log.nodes, log.edges, log.units);
-        g.league = 1;
-        ShadowAgent a0(log, 0, top == 0 ? &proc : nullptr), a1(log, 1, top == 1 ? &proc : nullptr);
+        g.league = league;
+        ShadowAgent a0(log, 0, top == 0 ? bp : nullptr), a1(log, 1, top == 1 ? bp : nullptr);
         g.agents[0] = &a0;
         g.agents[1] = &a1;
         g.run();
-        proc.stop();
+        if (bp) proc.stop();
         auto& recs = top == 0 ? a0.records : a1.records;
-        Stats& s = by[name];
-        Stats& all = by["(all)"];
-        s.games++;
-        all.games++;
+        auto& other = top == 0 ? a1.records : a0.records;
+        if (trace) {
+            // 入力のあるターンごとに、そのあとの summary(囲み・ATTACK・取得)をまとめる
+            std::vector<std::vector<std::string>> sums;
+            for (auto& tr : g.turns) {
+                if (!tr.agents.empty()) sums.push_back({});
+                if (!sums.empty()) sums.back().insert(sums.back().end(), tr.summary.begin(), tr.summary.end());
+            }
+            int me = 1 - top;
+            if (!traceAvg) printf("== game %s league %d: top = %s (player %d)  scores %d - %d (top - me)\n", log.gameId.c_str(), league,
+                   name.c_str(), top, log.scores[top], log.scores[me]);
+            if (!traceAvg) printf("turn | units top/me | tris top/me (all) | houses top/me | captured top/me | SPAWN top/me |"
+                   " MOVE top (1-unit) | ATTACK top/me (killed) | surrounded by top/me | contact\n");
+            int n = 0, n2 = 0;
+            std::vector<int> prevOwner;
+            std::map<std::array<int, 3>, int> capturedBefore[2];
+            for (size_t k = 0; k < recs.size(); k++) {
+                TurnInput t = parseInput(recs[k].input, recs[k].first, n);
+                if (!prevOwner.empty() && prevOwner.size() == t.triOwner.size()) {
+                    for (size_t i = 0; i < t.triOwner.size(); i++) {
+                        int o = t.triOwner[i];
+                        if (o < 0 || o == prevOwner[i]) continue;
+                        int side = o;  // 0 = 上位, 1 = 相手
+                        const auto& c = t.triC[i];
+                        bool inRange = (int)k >= 6 && (int)k <= 15;  // ターン k の終わりに取った
+                        if (inRange) {
+                            const auto& own = side == 0 ? t.mu : t.ou;
+                            const auto& opp = side == 0 ? t.ou : t.mu;
+                            capN[side]++;
+                            capSteal[side] += prevOwner[i] == 1 - side;
+                            capAgain[side] += capturedBefore[side][c] > 0;
+                            capOcc[side][(own[c[0]] > 0) + (own[c[1]] > 0) + (own[c[2]] > 0)]++;
+                            int d = 1 << 29;
+                            for (int x : c)
+                                for (int h = 0; h < t.n; h++)
+                                    if (opp[h] > 0) d = std::min(d, t.dist[x][h]);
+                            capDist[side][std::min(d, 3)]++;
+                        }
+                        capturedBefore[side][c]++;
+                    }
+                }
+                prevOwner = t.triOwner;
+                if ((int)k + 1 >= 6 && (int)k + 1 <= 15) {
+                    // 家ごとのユニット数(ターン開始時)。相手と接している家 / いない家に分けて [side][contact][1,2,3,4+]
+                    for (int side = 0; side < 2; side++) {
+                        const auto& own = side == 0 ? t.mu : t.ou;
+                        const auto& opp = side == 0 ? t.ou : t.mu;
+                        for (int h = 0; h < t.n; h++) {
+                            if (own[h] == 0) continue;
+                            bool c = opp[h] > 0;
+                            for (int v : t.adj[h]) c = c || opp[v] > 0;
+                            stackHist[side][c][std::min(own[h], 4) - 1] += own[h];
+                        }
+                    }
+                }
+                Cmds a = parseCmds(recs[k].real, t);
+                Cmds b;
+                if (k < other.size()) {
+                    TurnInput t2 = parseInput(other[k].input, other[k].first, n2);
+                    b = parseCmds(other[k].real, t2);
+                }
+                int mu = 0, ou = 0, hm = 0, ho = 0, contact = 0;
+                for (int h = 0; h < t.n; h++) {
+                    mu += t.mu[h];
+                    ou += t.ou[h];
+                    int o = t.ownerOf(h);
+                    hm += o == 0;
+                    ho += o == 1;
+                    // 接している家: 上位のユニットがいて、その家か隣の家に相手のユニットがいる
+                    if (t.mu[h] > 0) {
+                        bool c = t.ou[h] > 0;
+                        for (int v : t.adj[h]) c = c || t.ou[v] > 0;
+                        contact += c;
+                    }
+                }
+                int one = 0, moved = 0, maxStack = 0, nearSum = 0, toward = 0, away = 0;
+                for (int x : a.moveAmounts) one += x == 1;
+                for (auto& st : a.steps) {
+                    moved += st.second;
+                    // 相手のユニットに近づく / 遠ざかる 1歩
+                    int d0 = 1 << 29, d1 = 1 << 29;
+                    for (int h = 0; h < t.n; h++)
+                        if (t.ou[h] > 0) {
+                            d0 = std::min(d0, t.dist[st.first.first][h]);
+                            d1 = std::min(d1, t.dist[st.first.second][h]);
+                        }
+                    if (d1 < d0) toward += st.second;
+                    else if (d1 > d0) away += st.second;
+                }
+                for (int h = 0; h < t.n; h++) {
+                    maxStack = std::max(maxStack, t.mu[h]);
+                    if (t.mu[h] == 0) continue;
+                    int d = 1 << 29;
+                    for (int g2 = 0; g2 < t.n; g2++)
+                        if (t.ou[g2] > 0) d = std::min(d, t.dist[h][g2]);
+                    if (d < (1 << 29)) nearSum += d * t.mu[h];
+                }
+                static const std::vector<std::string> none;
+                const auto& sm = k < sums.size() ? sums[k] : none;
+                if (traceAvg) {
+                    double v[] = {(double)mu, (double)ou, (double)t.myTris, (double)t.opTris,
+                                  (double)countEvent(sm, top, "captured"), (double)countEvent(sm, me, "captured"),
+                                  (double)a.spawns.size(), (double)b.spawns.size(), (double)moved,
+                                  (double)a.attackTargets.size(), (double)b.attackTargets.size(),
+                                  (double)countEvent(sm, top, "attacked"), (double)countEvent(sm, top, "surrounded"),
+                                  (double)countEvent(sm, me, "surrounded"), (double)contact,
+                                  mu > 0 ? (double)nearSum / mu : 0.0};
+                    auto& acc = avg[(int)k + 1];
+                    acc.resize(NCOL, 0.0);
+                    for (int c = 0; c < NCOL; c++) acc[c] += v[c];
+                    avgN[(int)k + 1]++;
+                    if ((int)k + 1 >= maxTurn) break;
+                    continue;
+                }
+                printf("%3zu | %3d / %3d | %2d / %2d (%d) | %2d / %2d | %d / %d | %2zu / %2zu | %2zu (%d) | %zu / %zu (%d / %d) |"
+                       " %d / %d | %d | moved %d (to %d / away %d) | stack %d | dist %.1f\n",
+                       k + 1, mu, ou, t.myTris, t.opTris, t.triCount, hm, ho, countEvent(sm, top, "captured"),
+                       countEvent(sm, me, "captured"), a.spawns.size(), b.spawns.size(), a.moveAmounts.size(), one,
+                       a.attackTargets.size(), b.attackTargets.size(), countEvent(sm, top, "attacked"),
+                       countEvent(sm, me, "attacked"), countEvent(sm, top, "surrounded"), countEvent(sm, me, "surrounded"),
+                       contact, moved, toward, away, maxStack, mu > 0 ? (double)nearSum / mu : 0.0);
+                if ((int)k + 1 >= maxTurn) break;
+            }
+            if (!bp) continue;
+        }
+        for (size_t ri = 0; ri < ranges.size(); ri++) {
+            byRange[ri][name].games++;
+            byRange[ri]["(all)"].games++;
+        }
         int turn = 0, n = 0;
         for (auto& r : recs) {
-            if (++turn > maxTurn) break;
-            TurnInput t = parseInput(r.input, r.first, n);
-            s.add(r, t);
-            all.add(r, t);
+            ++turn;
+            TurnInput t = parseInput(r.input, r.first, n);  // 1ターン目は家の数を読むので、範囲外でも読む
+            if (turn > maxTurn) break;
+            if (turn < minTurn) continue;
+            size_t ri = 0;
+            while (ri + 1 < ranges.size() && turn > ranges[ri].second) ri++;
+            byRange[ri][name].add(r, t);
+            byRange[ri]["(all)"].add(r, t);
             if (dump) {
                 Cmds a = parseCmds(r.real, t), b = parseCmds(r.mimic, t);
                 int mu = 0, ou = 0;
-                for (int h = 0; h < t.n; h++) { mu += t.mu[h]; ou += t.ou[h]; }
+                for (int h = 0; h < t.n; h++) {
+                    mu += t.mu[h];
+                    ou += t.ou[h];
+                }
                 std::vector<int> after = t.mu;  // 本物の MOVE のあと
-                for (auto& st : a.steps) { after[st.first.first] -= st.second; after[st.first.second] += st.second; }
+                for (auto& st : a.steps) {
+                    after[st.first.first] -= st.second;
+                    after[st.first.second] += st.second;
+                }
                 for (auto& x : t.mine) {
                     int occ = (t.mu[x[0]] > 0) + (t.mu[x[1]] > 0) + (t.mu[x[2]] > 0);
                     int occA = (after[x[0]] > 0) + (after[x[1]] > 0) + (after[x[2]] > 0);
@@ -330,19 +618,49 @@ int main(int argc, char** argv) {
         }
     }
     if (dump) fclose(dump);
+    if (traceAvg) {
+        // 試合が終わったターンは、それ以降の平均に入らない(続いている試合だけの平均)
+        printf("turn | games");
+        for (int c = 0; c < NCOL; c++) printf(" | %s", TRACE_COLS[c]);
+        printf("\n");
+        for (auto& kv : avg) {
+            printf("%3d | %2d", kv.first, avgN[kv.first]);
+            for (int c = 0; c < NCOL; c++) printf(" | %.1f", kv.second[c] / avgN[kv.first]);
+            printf("\n");
+        }
+        printf("\ncaptures in turns 6-15 | count | stolen | again (rotation) | own units on corners 0/1/2/3 |"
+               " nearest enemy unit 0/1/2/3+\n");
+        for (int side = 0; side < 2; side++) {
+            double N = capN[side] > 0 ? (double)capN[side] : 1.0;
+            printf("%s | %ld | %.0f%% | %.0f%% | %.0f%% / %.0f%% / %.0f%% / %.0f%% | %.0f%% / %.0f%% / %.0f%% / %.0f%%\n",
+                   side == 0 ? "top" : "me", capN[side], 100 * capSteal[side] / N, 100 * capAgain[side] / N,
+                   100 * capOcc[side][0] / N, 100 * capOcc[side][1] / N, 100 * capOcc[side][2] / N,
+                   100 * capOcc[side][3] / N, 100 * capDist[side][0] / N, 100 * capDist[side][1] / N,
+                   100 * capDist[side][2] / N, 100 * capDist[side][3] / N);
+        }
+        printf("\nunits in turns 6-15 by house size 1/2/3/4+ | not in contact | in contact (enemy on or next to the house)\n");
+        for (int side = 0; side < 2; side++) {
+            printf("%s", side == 0 ? "top" : "me");
+            for (int c = 0; c < 2; c++) {
+                double N = 0;
+                for (int k = 0; k < 4; k++) N += stackHist[side][c][k];
+                if (N == 0) N = 1;
+                printf(" | %.0f units: %.0f%% / %.0f%% / %.0f%% / %.0f%%", N, 100 * stackHist[side][c][0] / N,
+                       100 * stackHist[side][c][1] / N, 100 * stackHist[side][c][2] / N, 100 * stackHist[side][c][3] / N);
+            }
+            printf("\n");
+        }
+    }
+    if (bot.empty()) return 0;
     printf("bot: %s\n", bot.c_str());
-    printf("| player | games | turns | SPAWN count same | SPAWN/turn real / mimic | owned tri agree | spawned tri match |"
-           " MOVE/turn real / mimic | 1-unit MOVE real / mimic | unit step match | dest house match |\n");
-    printf("|---|---|---|---|---|---|---|---|---|---|---|\n");
-    for (auto& kv : by) {
-        const Stats& s = kv.second;
-        printf("| %s | %d | %d | %s | %s / %s | %s | %s | %s / %s | %s / %s | %s | %s |\n", kv.first.c_str(), s.games,
-               s.turns, pct(s.spawnCountSame, s.turns).c_str(), num(s.spawnReal, s.turns).c_str(),
-               num(s.spawnMimic, s.turns).c_str(), pct(s.ownedAgree, s.ownedTris).c_str(),
-               pct(2.0 * s.spawnCommon, s.spawnReal + s.spawnMimic).c_str(), num(s.moveReal, s.turns).c_str(),
-               num(s.moveMimic, s.turns).c_str(), pct(s.oneReal, s.allReal).c_str(), pct(s.oneMimic, s.allMimic).c_str(),
-               pct(2.0 * s.unitsCommon, s.unitsReal + s.unitsMimic).c_str(),
-               pct(2.0 * s.destCommon, s.destReal + s.destMimic).c_str());
+    for (size_t ri = 0; ri < ranges.size(); ri++) {
+        if (ranges.size() > 1 || minTurn > 1 || maxTurn < (1 << 30)) {
+            if (ranges[ri].second >= (1 << 30))
+                printf("\nturns %d-\n", ranges[ri].first);
+            else
+                printf("\nturns %d-%d\n", ranges[ri].first, ranges[ri].second);
+        }
+        printStats(byRange[ri]);
     }
     return 0;
 }
