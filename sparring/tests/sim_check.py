@@ -1,11 +1,12 @@
-"""シミュレーター(simulator/build/sim.exe)で、C++ 版の練習相手と相手 bot を対戦させて確かめる。
+"""シミュレーターで、C++ 版の練習相手と相手 bot を対戦させ、練習相手が却下されるコマンドを出さないか確かめる。
 
-使い方(ゲームのフォルダから。先に sim.exe・sparring.exe・bot_v1.exe をビルドしておく。sparring/README.md 参照):
+シミュレーターと bot は WSL(Ubuntu の g++)でビルドし、WSL の中で動かす(tests/simlib.py。ビルドは自動)。
+使い方(どのフォルダからでもよい):
     python sparring/tests/sim_check.py                         # 全種類 × v1(C++)、各3マップ×座席入れ替え
     python sparring/tests/sim_check.py --styles add_path,remove_path --league 3 -n 5
-    python sparring/tests/sim_check.py --opponent simulator/build/bot.exe
+    python sparring/tests/sim_check.py --opponent current      # 相手: v2 / current / path.cpp / mimic_spawner など
 
-各試合のログ(simulator/out/sparring/<style>/)から、練習相手の側のエラーを数える:
+各試合のログ(メインの作業フォルダの logs/sparring_check/L<リーグ>_<style>/)から、練習相手の側のエラーを数える:
 - 却下: Invalid / Task can't be applied / Unknown command / timeout など。0 でなければ問題
 - リーグ外: Command not available in your league(10〜12 をリーグ 1〜2 で使った時は当然出る)
 シミュレーターのコードには触れない。
@@ -15,31 +16,15 @@ import argparse
 import glob
 import os
 import re
-import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-GAME = os.path.dirname(os.path.dirname(HERE))
-BUILD = os.path.join(GAME, "simulator", "build")
-STYLES = ["no_spawn", "no_move", "wait", "spawn_spam", "rush", "surround", "defend",
-          "scatter", "random", "attack_spam", "remove_path", "add_path"]
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(HERE)), "tests"))
+import simlib  # noqa: E402
+
+STYLES = simlib.SPARRING
 # 負けの理由として出るもの(コマンドの誤りではない)
 LOSS = ("no units or triangles left", "can't score any more points", "is dominated")
-
-
-def fix_cmd(cmd):
-    """コマンドの先頭(実行ファイル)を Windows の区切り文字に直す。
-    sim は先頭が "simulator/build/x.exe" のような / 区切りだと起動できないため。"""
-    cmd = cmd.strip()
-    if cmd.startswith('"'):
-        end = cmd.index('"', 1)
-        exe, rest = cmd[1:end], cmd[end + 1:]
-    elif os.path.isfile(cmd):
-        exe, rest = cmd, ""  # 空白を含むパスそのもの
-    else:
-        exe, _, rest = cmd.partition(" ")
-        rest = " " + rest if rest else ""
-    return f'"{os.path.normpath(exe)}"{rest}'
 
 
 def count_errors(log_path, player):
@@ -71,18 +56,20 @@ def count_errors(log_path, player):
 
 
 def main():
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8")
+    simlib.utf8_stdout()
     ap = argparse.ArgumentParser()
-    ap.add_argument("--sim", default=os.path.join(GAME, "simulator", "build", "sim.exe"))
-    ap.add_argument("--bot", default=os.path.join(BUILD, "sparring.exe"), help="C++ 版の練習相手")
-    ap.add_argument("--opponent", default=os.path.join(BUILD, "bot_v1.exe"))
+    ap.add_argument("--opponent", default="v1", help="v1 / current / path.cpp / mimic_spawner など")
     ap.add_argument("--styles", default=",".join(STYLES))
     ap.add_argument("--league", type=int, default=1)
     ap.add_argument("-n", type=int, default=3, help="マップ(seed)の数。座席を入れ替えて2試合ずつ")
     ap.add_argument("--seed", type=int, default=1)
-    ap.add_argument("--out", default=os.path.join(GAME, "simulator", "out", "sparring"))
+    ap.add_argument("--out", default="")
     args = ap.parse_args()
+    args.out = args.out or simlib.logs_dir("sparring_check")
+    simlib.check_wsl()
+    sim = simlib.build_sim()
+    opp = simlib.resolve_bot(args.opponent).command()
+    sparring = simlib.resolve_bot("wait").command().split()[0]
 
     problems = 0
     print(f"league={args.league} opponent={args.opponent}")
@@ -91,10 +78,10 @@ def main():
         os.makedirs(log_dir, exist_ok=True)
         for old in glob.glob(os.path.join(log_dir, "*.log")):
             os.remove(old)
-        me = f'{fix_cmd(args.bot)} --style {style} --seed {args.seed}'
-        cmd = [args.sim, "match", "--a", me, "--b", fix_cmd(args.opponent), "-n", str(args.n),
-               "--seed", str(args.seed), "--league", str(args.league), "--log-dir", log_dir]
-        res = subprocess.run(cmd, cwd=GAME, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        me = f"{sparring} --style {style} --seed {args.seed}"
+        cmd = [sim, "match", "--a", me, "--b", opp, "-n", str(args.n), "--quiet",
+               "--seed", str(args.seed), "--league", str(args.league), "--log-dir", simlib.to_wsl(log_dir)]
+        res = simlib.wsl_run(cmd, cwd=simlib.cache_dir())
         out = res.stdout
         wins = re.search(r"A wins (\d+) \(([\d.]+)%\)\s+B wins (\d+)", out)
         maxms = re.search(r"max response ms: A (\d+)", out)
