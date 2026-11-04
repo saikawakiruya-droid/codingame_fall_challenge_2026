@@ -1,31 +1,30 @@
 # 練習相手の bot の動作確認
 
 練習相手(`sparring/`)が「落ちずに200ターン動くか」「審判に却下されるコマンドを出さないか」を確かめる道具。
-練習相手のコードからは独立していて、このフォルダごと外しても練習相手は動く。
+練習相手のコードからは独立していて、このフォルダごと外しても練習相手は動く。テスト全体の入口は [../../tests/README.md](../../tests/README.md)。
 
-どれもゲームのフォルダ(`fall_challenge_2026/`)から実行する。問題があれば終了コード 1。
+問題があれば終了コード 1。
 
 ## sim_check.py(シミュレーターで確かめる。これが正式な確認)
 
-C++ どうしで対戦させる。`simulator/build/` に `sim.exe`・`sparring.exe`(C++ 版の練習相手)・`bot_v1.exe` をビルドしておく
-(手順は [../README.md](../README.md))。シミュレーターのコードは変更しない。
+C++ どうしで対戦させる。シミュレーター・練習相手・相手の bot は WSL(Ubuntu の g++)で自動でビルドし、WSL の中で動かす
+(`tests/simlib.py`)。どのフォルダから実行してもよい。シミュレーターのコードは変更しない。
 
 ```
 python sparring/tests/sim_check.py                          # 全種類 × v1、リーグ1、3マップ×座席入れ替え
 python sparring/tests/sim_check.py --league 3 -n 5
-python sparring/tests/sim_check.py --opponent "simulator/build/sparring.exe --style random --seed 9" --out simulator/out/vs_random
-python sparring/tests/sim_check.py --opponent simulator/build/bot.exe
+python sparring/tests/sim_check.py --opponent "random --seed 9"
+python sparring/tests/sim_check.py --opponent current       # v2 / current / path.cpp / mimic_spawner など
 ```
 
-`--opponent` / `--bot` の実行ファイルのパスは、`/` 区切りでも `\` 区切りに直してから sim に渡す。
 1試合も回らなかった時も問題として数える。
 
-ログは `simulator/out/sparring/L<リーグ>_<種類>/`(git に入れない)。ログの summary から、練習相手の側の
+ログはメインの作業フォルダの `logs/sparring_check/L<リーグ>_<種類>/`(git に入れない)。ログの summary から、練習相手の側の
 エラーを「却下」(Invalid / Task can't be applied / Unknown command / timeout など)と「リーグ外」(Command not available in your league)に分けて数える。
 
 ## run_all.py と mini_referee.py(Python 版を、シミュレーターなしで確かめる)
 
-シミュレーターができる前に、Python 版の確認に使ったもの。今の正式な確認は `sim_check.py`(C++ どうし)。
+シミュレーターができる前に、Python 版の確認に使ったもの。今の正式な確認は `sim_check.py`(C++ どうし)。対戦テストは C++ どうしで行う方針なので、今は使わない(記録として残している)。
 
 `mini_referee.py` は、審判のうち bot の確認に要る所だけを Python で写した小さな審判。シミュレーターの代わりではない。
 CodinGame のログ 37 本の両者のコマンドを流し込んで、33 本で最終スコアが一致した(残り4本は終盤の数点だけ違う)。

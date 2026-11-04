@@ -7,31 +7,19 @@
 
 **対戦テスト(シミュレーター)には C++ 版を使う。** Python 版は同じ動きを読みやすく書いたもの(読む用。実行も可)。
 
-### C++ 版のビルド(Windows の g++、`simulator/build.ps1` と同じ)
+### ビルドと対戦(WSL)
 
-ゲームのフォルダ(`fall_challenge_2026/`)から:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File simulator\build.ps1                                       # sim.exe
-powershell -ExecutionPolicy Bypass -File simulator\build.ps1 -Bot ..\sparring\sparring.cpp -Out build\sparring.exe
-powershell -ExecutionPolicy Bypass -File simulator\build.ps1 -Bot ..\versions\v1\bot.cpp -Out build\bot_v1.exe
-```
-
-### 動かし方
+シミュレーターと C++ 版の練習相手は、**WSL(Ubuntu の g++)でビルドし、WSL の中で動かす**。テストのスクリプトが自動でビルドするので、手でビルドしなくてよい
+(Windows でビルドした新しい exe は、アプリ制御に止められることがある)。練習相手を使うテストは次のとおり([../tests/README.md](../tests/README.md))。
 
 ```
-simulator\build\sparring.exe --style <種類> [--seed N]
-simulator\build\sparring.exe --list                     # 種類の一覧
-python sparring/sparring.py --style <種類> [--seed N]     # Python 版(同じオプション)
+python tests/evaluate.py v3 --extra all                     # 標準評価に練習相手 12 種類を足す
+python tests/round_robin.py --league 2                      # 全 bot の総当たり
+python sparring/tests/sim_check.py --league 2               # 練習相手が却下されるコマンドを出さないか
 ```
 
-シミュレーターで使う例(実行ファイルのパスは `\` 区切りで書く。`/` 区切りだと sim が起動できない):
-
-```
-simulator\build\sim.exe play --p0 "simulator\build\sparring.exe --style spawn_spam" --p1 simulator\build\bot_v1.exe --seed 42
-simulator\build\sim.exe match --a simulator\build\bot.exe --b "simulator\build\sparring.exe --style surround" -n 20
-simulator\build\sim.exe play --p0 simulator\build\bot.exe --p1 "simulator\build\sparring.exe --style add_path" --league 3
-```
+練習相手の起動オプション(シミュレーターが付ける): `--style <種類> [--seed N]`、`--list` で種類の一覧。
+Python 版 `python sparring/sparring.py --style <種類>` は読む用(対戦テストには使わない)。
 
 ## 種類
 
@@ -156,9 +144,8 @@ Bronze 上位5人の動きをまねた練習相手。上位プレイヤーとの
 ### 起動方法
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File simulator\build.ps1 -Bot ..\sparring\mimic.cpp -Out build\mimic.exe
-simulator\build\sim.exe match --a "simulator\build\mimic.exe --style mimic_spawner" --b simulator\build\bot.exe -n 50 --league 1
-simulator\build\mimic.exe --list
+python tests/evaluate.py current                           # 標準評価の相手に、まね bot 3種類が入っている
+python tests/round_robin.py --only mimic_spawner,v2 -n 50 --league 1
 ```
 
 - `--style mimic_spawner | mimic_banker | mimic_full_corner`、`--debug` で標準エラーにユニット数・三角形数・各ユニットの行き先を出す
@@ -198,8 +185,8 @@ metwesse が持っている三角形(ターン開始時)は角にユニットが
 `sparring/tests/mimic_compare.cpp` で測った。ログを最初から再生し、上位プレイヤーの番では同じ入力をまね bot にも渡して、出した手を比べる(盤面はログの手で進める)。
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File simulator\build.ps1 -Bot ..\sparring\tests\mimic_compare.cpp -Out build\mimic_compare.exe
-simulator\build\mimic_compare.exe --bot "simulator\build\mimic.exe --style mimic_spawner" ..\logs
+python tests/mimic_compare.py mimic_spawner               # WSL でビルドして、メインの作業フォルダの logs/ 全部で測る
+python tests/mimic_compare.py mimic_banker --players Shymohn,orangebird
 ```
 
 - SPAWN 数一致: 1ターンの SPAWN の数が同じだったターンの割合
@@ -226,7 +213,7 @@ simulator\build\mimic_compare.exe --bot "simulator\build\mimic.exe --style mimic
 
 ### 序盤の数字(E-21 の調査との比較)
 
-`sparring/tests/mimic_stats.py` で数えた(`python sparring/tests/mimic_stats.py <ログのフォルダ> --player A`)。まね bot は下の対戦結果の 200 試合ずつ、上位は v1・v2 との実際のログ。
+`sparring/tests/mimic_stats.py` で数えた(今は `python tests/log_stats.py <ログのフォルダ> --player A` で同じ指標が出る)。まね bot は下の対戦結果の 200 試合ずつ、上位は v1・v2 との実際のログ。
 
 | | 取得 累計 T3 / T5 / T8 / T10 | SPAWN T10 まで | MOVE 数 T1 / T4 / T8 / T12 | 1体 MOVE |
 |---|---|---|---|---|
@@ -265,4 +252,4 @@ Shymohn・metwesse の速さには届いているが、GlobeMaster17・Arnaud.Ne
 | `mimic.cpp` | まね bot の C++ 版(対戦テスト用) |
 | `mimic.py` | 読む用の Python 版(同じ手順の番号) |
 | `tests/mimic_compare.cpp` | 一致率を測る道具。シミュレーターのソースを `#include` してビルドする(シミュレーターは変更しない)。`--players 名前,…` で絞る、`--max-turn N`、`--dump FILE` で持っている三角形ごとの CSV |
-| `tests/mimic_stats.py` | ログから序盤の数字(取得・SPAWN・MOVE・1体 MOVE・失ったユニット)を数える |
+| `tests/mimic_stats.py` | 旧版。今は `tests/log_stats.py`(ゲームのフォルダの `tests/`)を同じ引数で呼ぶだけ |

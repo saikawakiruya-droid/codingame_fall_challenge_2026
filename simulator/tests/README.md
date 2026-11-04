@@ -12,23 +12,22 @@
 
 ## 実行
 
-```powershell
-cd simulator
-powershell -ExecutionPolicy Bypass -File build.ps1
-powershell -ExecutionPolicy Bypass -File build.ps1 -Tests
-powershell -ExecutionPolicy Bypass -File build.ps1 -Bot ..\versions\v1\bot.cpp -Out build\bot_v1.exe
-python tests\run_tests.py --logs <CodinGame のログのフォルダ>
+```
+python simulator/tests/run_tests.py [--logs <CodinGame のログのフォルダ>] [--games N]
 ```
 
-`--logs` の既定はプロジェクト直下の `logs/`(git 管理外)。ほかに `--sim`、`--tests-exe`、`--bot-cpp`、`--bot-py`、`--games N` を指定できる。
+シミュレーター・エンジンのテスト・bot は WSL(Ubuntu の g++)で自動でビルドし、WSL の中で動かす(`tests/simlib.py`。テスト全体の入口は [../../tests/README.md](../../tests/README.md))。どのフォルダから実行してもよい。
+`--logs` の既定はメインの作業フォルダの `logs/`(git 管理外)。ゲームのログでない JSON(ランキング戦の一覧など)は飛ばす。
 
 ## 確かめること
 
 1. **エンジンのユニットテスト**: `engine_tests` が 0 failures
 2. **CodinGame のログの再生**: `sim replay <フォルダ>`。全ログで、全フレームの summary(順番も)、最後のフレーム番号、最終スコアが一致
 3. **マップ生成**: `sim findseed <フォルダ>`。ログの seed から生成したマップが、ログの nodes / edges / units と一致
-4. **v1 C++ 対 v1 Python**: 座席を入れ替えて最後まで動くこと。保存したログを再生して同じ結果になること
-5. **リーグ 3 のランダム bot どうし**: ATTACK / ADD_PATH / REMOVE_PATH / エラーを含む試合が最後まで動き、ログの再生で同じ結果になること(正しさの基準は 1 のユニットテスト)
+4. **v1 対 v2(どちらも C++)**: 座席を入れ替えて最後まで動くこと。保存したログを再生して同じ結果になること
+5. **リーグ 3 の練習相手どうし(C++)**: attack_spam / remove_path / add_path / random で、ATTACK / ADD_PATH / REMOVE_PATH を含む試合が最後まで動き、ログの再生で同じ結果になること(正しさの基準は 1 のユニットテスト)。`--python-random` を付けると、旧版の `random_bot.py`(間違ったコマンドも出す Python の bot)どうしの試合も足す(対戦テストは C++ どうしで行う方針なので、既定では動かさない)
+
+2026-11-04 に WSL で実行: ユニットテスト 90 チェック失敗 0、ログの再生 275 / 275 一致、マップ生成 275 / 275 一致、4・5 とも PASS。
 
 一時ファイルは OS の一時フォルダに作り、終わったら消す。
 
