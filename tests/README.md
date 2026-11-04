@@ -1,0 +1,94 @@
+# テストの入口
+
+bot のテストは、すべてこのリポジトリのスクリプトを実行して行う。その場でコマンドを組み立てたり、一時フォルダにスクリプトを書いたりしない。足りない道具は、まずここにスクリプトとして足す。
+
+## 共通の約束
+
+- **シミュレーターと bot は WSL(Ubuntu の g++)でビルドし、WSL の中で動かす。** Windows の Python から実行しても、スクリプトが `wsl -d Ubuntu --exec ...` を通す(`simlib.py`)。Windows でビルドした新しい exe はアプリ制御に止められることがあるため。止められても、ファイル名や場所を変えて回避しない
+- ビルドは自動。実行ファイルは WSL のホームの `~/.cache/fc2026_sim/bin/` に、ソースのハッシュ付きの名前で置く(git の外)。ソースが変わらなければ作り直さない
+- WSL が起動しない時は、外付けの D ドライブ(WSL の格納先)が接続されているかを確かめる。`wsl -d Ubuntu -- g++ --version` で確認できる
+- **ログと結果はメインの作業フォルダ**(develop をチェックアウトしている本体。`git rev-parse --git-common-dir` の親)の `logs/`・`reports/` に置く。worktree から実行しても、worktree を片付けた時に消えない
+- どのスクリプトも、どのフォルダから実行してもよい。bot の指定は共通: `v3`(`versions/v3/bot.cpp`)、`current`(作業中の `bot.cpp`)、`mimic_spawner` などのまね bot、`spawn_spam` などの練習相手、`path/to/bot.cpp`、`名前=path/to/bot.cpp`
+- 対戦テストは C++ の bot どうしで行う。Python 版は読む用で、動かさない
+- このフォルダは、プロジェクトのコード(`bot.cpp`、`simulator/src/`、`sparring/*.cpp`)をパスで参照するだけで、変更しない。フォルダごと外しても bot とシミュレーターは動く
+
+## 一覧
+
+| テスト | 何を確かめるか | 実行 | 結果の置き場所 |
+|---|---|---|---|
+| シミュレーターの検証 | シミュレーターが審判と同じ結果を出すか(エンジンのユニットテスト 90 チェック、CodinGame のログの再生、seed からのマップ生成、C++ どうしの試合が最後まで動いて再生できるか) | `python simulator/tests/run_tests.py` | 画面のみ。詳しくは [simulator/tests/README.md](../simulator/tests/README.md) |
+| 練習相手の検証 | 練習相手 12 種類が落ちずに動き、審判に却下されるコマンドを出さないか | `python sparring/tests/sim_check.py [--league 2] [-n 5] [--opponent v2]` | `logs/sparring_check/`。[sparring/tests/README.md](../sparring/tests/README.md) |
+| まね bot の一致率 | まね bot が、まねた上位プレイヤーと同じ手を出すか(実際のログの各ターンで比べる) | `python tests/mimic_compare.py mimic_spawner [--players Arnaud.Net]` | 画面のみ |
+| 総当たり | 全 bot(v1、v2、まね bot 3、練習相手 12 の 17 個。`--add v3` で追加)どうしの勝率表・順位表 | `python tests/round_robin.py [--league 2] [-n 20]` | `logs/round_robin/L<リーグ>_s<seed>n<数>/`(組ごとの CSV と `summary.md`) |
+| **標準評価** | 新しいバージョンを、決まった相手・seed・試合数・リーグで前のバージョンと同じ物差しで測る | `python tests/evaluate.py v3`(下を参照) | `reports/eval/`(Markdown・CSV・`history.csv`) |
+| CodinGame のテストゲーム | 本物のサーバーで、ボスや他のプレイヤーと対戦する | `python tests/cg_test.py v3 --opponent boss`(下を参照) | `logs/test_<game_id>_<bot名>.log` |
+| ログ分析 | ログ(CodinGame・シミュレーター)を再生し、序盤の取得数・SPAWN・MOVE・1体 MOVE・囲まれた数などを出す(E-21 の指標) | `python tests/log_stats.py [ログ or フォルダ] [--player top\|me\|0\|1\|名前]` | 画面。`--csv` で 1ターン1行 |
+
+## 標準評価(`evaluate.py`)
+
+```
+python tests/evaluate.py v3                    # versions/v3
+python tests/evaluate.py current               # 作業中の bot.cpp
+python tests/evaluate.py path/to/bot.cpp --name v4_try1
+python tests/evaluate.py v3 --extra all        # 練習相手 12 種類も足す
+python tests/evaluate.py v3 --cg-time          # CodinGame と同じ制限時間(1000 / 50ms)
+```
+
+- **標準の条件**: リーグ 2(Silver: MOVE・SPAWN・ATTACK)、seed 1〜50、座席入れ替えで 1相手 100 試合。相手はまね bot 3種類・spawn_spam・`versions/` の全バージョン(自分を除く。`--versions prev` で直前だけ、`none` で無し)。制限時間は sim の既定(1ターン目 5000ms、以降 1000ms)
+- リーグが変わったら `--league` を変える。標準の条件そのものを変える時は `evaluate.py` の `STANDARD` を直し、ここにも書く
+- 表: 勝・敗・分、勝率、座席ごとの勝ち、平均スコア差(自分 - 相手。負けて消えた側は -1 点)、平均ターン、最大応答時間、終わり方の内訳(相手が 80%支配された / 全滅 / 得点不能 / 200ターンで勝ち など)、負けた seed
+- 保存: `reports/eval/<bot>_L2_s1n50_<日時>.md` と `.csv`(1試合1行)。`history.csv` に相手ごとの1行を足し、レポートの最後に「同じ条件の過去の結果」を並べる
+- 並列: 3 相手を同時に、それぞれ「コア数 / 3」スレッドで回す(`--jobs`、`--threads`)。`--save-logs` で全試合のログを `logs/eval/<実行名>/` に残す
+
+## CodinGame のテストゲーム(`cg_test.py`)
+
+```
+python tests/cg_test.py --list-opponents                    # 対戦できる相手(順位・リーグ・ボス)
+python tests/cg_test.py v3 --opponent boss                  # 自分のリーグのボス
+python tests/cg_test.py v3 --opponent lowest                # 自分のリーグの最下位のプレイヤー(ボスがいない時の確認用)
+python tests/cg_test.py current --opponent Shymohn -n 2 --seed 12
+python tests/cg_test.py v3 --opponent 6839085 --opponent orangebird -n 4    # 相手を順番に回す
+```
+
+- **テストゲームは全部合わせて 1時間に 30 回以内**(相手を問わない。全エージェント共通)。スクリプトが始めた試合を `logs/cg_test_games.jsonl`(git 管理外)に記録し、直近 1時間の数を数える。30 回なら止まる(`--wait` なら空くまで待つ)。記録はロックファイルを取って1つずつ書く。**このスクリプトを通さずに始めたテストゲームは数えられない**ので、テストゲームは必ずこれで回す
+- CodinGame の制限(1分10回、5分20回、15分30回、1時間80回、1日600回)は、始める前に `GET /limits` を見て、残りが 0 の窓があれば待つ。429 は `Retry-After` だけ待つ
+- 言語は拡張子から(`.cpp` → C++、`.py` → Python3。`--lang` で指定も可)。ログはテキストの形式で保存するので、`sim replay`・`log_stats.py` でそのまま読める
+- トークンは `~/.config/codingame/token` から読み、表示・出力・ファイルに書かない
+- 旧版の `run_test.py`(ゲームのフォルダ直下)は、引数を直してこれを呼ぶだけ
+
+## ログ分析(`log_stats.py`)
+
+```
+python tests/log_stats.py                                     # logs/ 全部。相手(自分でない側)を名前ごと
+python tests/log_stats.py --glob "test_*_v2.log" --player me  # 自分の側
+python tests/log_stats.py logs/eval/<実行名>/mimic_spawner --player A   # sim match のログ(A / B)
+python tests/log_stats.py <ログ> --player me --shadow current # 同じ盤面で bot の応答時間を測る
+```
+
+- ログを `log_replay.cpp`(シミュレーターのエンジンを `#include`)で最初から再生し、各ターン開始時の盤面と両者の手、summary の事件(captured / surrounded / spawned / attacked / エラー)を 1ターン 1プレイヤー 1行にして集計する
+- 出す数字: 勝率、取得の累計(ターン 3/5/8/10)、SPAWN(ターン10まで / 全体)、MOVE の数(ターン 1/4/8/12)、1体 MOVE の割合、ユニット数(ターン 6/12)、持っている三角形(ターン 12)、取得時に角にいる自分のユニットの数(3 / 2 / 0-1 の割合)、家 / ユニット(散らばり)、失った / 倒したユニット、ATTACK、エラー、ターン数、`--shadow` の応答時間
+- E-21 の v2 の数字(取得 1.4 / 2.3 / 4.6 / 5.7)と同じ値が出ることを確かめた
+- 旧版の `sparring/tests/mimic_stats.py` は、これを呼ぶだけ
+
+## ファイル
+
+| ファイル | 内容 |
+|---|---|
+| `simlib.py` | 共通部分: メインの作業フォルダの場所、WSL でのビルドと実行、bot の指定の解決、`sim match` の呼び出し、終わり方の分類 |
+| `evaluate.py` | 標準評価 |
+| `round_robin.py` | 総当たり |
+| `cg_test.py` | CodinGame のテストゲーム |
+| `log_replay.cpp` | ログを再生して 1ターン1行の CSV を出す(`log_stats.py` が使う) |
+| `log_stats.py` | ログ分析 |
+| `mimic_compare.py` | まね bot の一致率(`sparring/tests/mimic_compare.cpp` をビルドして動かす) |
+
+## 一時フォルダから取り込んだもの(2026-11-04)
+
+過去のエージェントがその場で書いたスクリプトを、リポジトリの道具として作り直した(トークン・ローカルの絶対パスは入れていない)。
+
+| もとのもの | ここでは |
+|---|---|
+| v2 の送信用(上位5人と順番に対戦し、制限に合わせて待つ) | `cg_test.py`(相手を複数指定して順番に回す、回数の制限を自動で守る) |
+| ログから各ターンの盤面を再現して統計を取る道具(Python で審判を写した再現器) | `log_replay.cpp` + `log_stats.py`(シミュレーターのエンジンでの再生に置き換え。再現のずれが無い) |
+| 実際のログの盤面で bot の応答時間を測る道具 | `log_stats.py --shadow` |
+| 提出用のスクリプト | 取り込んでいない(提出はユーザーの了承を得てから、手で行う) |
