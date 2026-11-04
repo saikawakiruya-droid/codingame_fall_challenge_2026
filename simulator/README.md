@@ -8,7 +8,11 @@
 
 ## ビルド
 
-**Windows の g++(WinLibs MinGW-w64)を使う。** WSL と比べた結果は下の「ビルド環境の選び方」。
+**2026-11-04 から、ビルドと対戦は WSL(Ubuntu の g++)で行うのが標準。** Windows でビルドした新しい exe(`sparring.exe`・`mimic.exe`・新しい bot など)が、Windows のアプリ制御ポリシーに止められて起動できなかったため(ファイル名や場所を変えて回避はしない)。
+テストのスクリプト(`tests/`、[../tests/README.md](../tests/README.md))が WSL で自動でビルドし、WSL の中で `sim` を動かす。実行ファイルは WSL のホームの `~/.cache/fc2026_sim/bin/` に置く。
+手で動かす時は `sh simulator/build.sh`(WSL の中で)。以下の Windows の手順と比較は、以前の記録として残している。
+
+以前の手順: **Windows の g++(WinLibs MinGW-w64)を使う。** WSL と比べた結果は下の「ビルド環境の選び方」。
 
 ```powershell
 # 1回だけ: コンパイラを入れる
