@@ -7,10 +7,12 @@
 #   sh sparring/tests/mimic_eval.sh quick STYLE OPP N [ARGS...] ログを残さない短い対戦(調整用。ARGS は --set wPred=60 など)
 #   sh sparring/tests/mimic_eval.sh trace STYLE OPP [MAXTURN]   上の vs のログから、ターンごとの平均(ユニット数・取得・SPAWN など)
 #   sh sparring/tests/mimic_eval.sh real [MAXTURN]              本物の Silver 上位と v3 のテストゲーム(40 本)の、同じ平均
-#   sh sparring/tests/mimic_eval.sh compare STYLE [ARGS...]      一致率: Silver 上位と v3 のテストゲーム(ターン 1-5 / 6-15 / 16-)
+#   sh sparring/tests/mimic_eval.sh compare STYLE [ARGS...]      一致率: Silver 上位と v3 のテストゲーム 55 本(ターン 1-5 / 6-15 / 16-)。
+#                                                              ARGS はまね bot に渡す(--set wPred0=30 など)
 #   sh sparring/tests/mimic_eval.sh compare_bronze STYLE         一致率: Bronze 上位との v1・v2 戦(前の版と同じ物差し、ATTACK なし)
 #   sh sparring/tests/mimic_eval.sh compare_battle STYLE         一致率: v2 のランキング戦(Silver のいろいろな順位帯)
 #
+# 環境変数 MIMIC で、まね bot の実行ファイル名を変えられる(既定 mimic。前の版と比べる時は mimic_prev など)。
 # STYLE は mimic.cpp の --style(mimic_spawner など)。OPP は v1 / v2 / v3、または build/ の実行ファイル名。
 # ログ(logs/)は git に入れないので、worktree の外(メインの作業フォルダ)に置く。
 set -e
@@ -28,6 +30,7 @@ else
 fi
 LOGS=${MIMIC_LOGS:-"$MAIN/logs"}  # MIMIC_LOGS で変えられる
 B=simulator/build  # 相対パス(sim はコマンドを空白で区切るので、空白を含む絶対パスは使えない)
+MIMIC=${MIMIC:-mimic}
 SILVER_SINCE=915901612   # v3 の Silver テストゲーム 55 本の範囲(E-22 の調査)
 SILVER_UNTIL=916364609
 
@@ -70,17 +73,17 @@ real)
     ;;
 compare)
     STYLE=$2; shift 2
-    "$B/mimic_compare" --bot "$B/mimic --style $STYLE" --prefix test_ --since $SILVER_SINCE --until $SILVER_UNTIL \
-        --split 5,15 "$@" "$LOGS"
+    "$B/mimic_compare" --bot "$B/$MIMIC --style $STYLE $*" --prefix test_ --since $SILVER_SINCE --until $SILVER_UNTIL \
+        --split 5,15 "$LOGS"
     ;;
 compare_bronze)
     STYLE=$2; shift 2
     # 前の版の表と同じ 49 本(Bronze 上位との v1・v2 戦)。リーグ 1 なので ATTACK は出さない
-    "$B/mimic_compare" --bot "$B/mimic --style $STYLE --no-attack" --prefix test_ --until 915827066 "$@" "$LOGS"
+    "$B/mimic_compare" --bot "$B/$MIMIC --style $STYLE --no-attack $*" --prefix test_ --until 915827066 "$LOGS"
     ;;
 compare_battle)
     STYLE=$2; shift 2
-    "$B/mimic_compare" --bot "$B/mimic --style $STYLE" --prefix battle_v2_ --split 5,15 "$@" "$LOGS"
+    "$B/mimic_compare" --bot "$B/$MIMIC --style $STYLE $*" --prefix battle_v2_ --split 5,15 "$LOGS"
     ;;
 *)
     sed -n 2,16p "$0"

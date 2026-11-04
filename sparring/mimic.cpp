@@ -551,6 +551,8 @@ struct Params {
     int spawnMinCorners = 2;  // SPAWN する三角形: 自分のユニットがいる角の数がこれ以上
     int atkTurn = 15;         // このターンから ATTACK する(0 = しない)
     int atkMin = 3;           // ATTACK する家の相手のユニット数
+    int atkPerTurn = 1;       // 1ターンの ATTACK の数の上限(上位は同じターンに複数発をあまり撃たない)
+    int spawnRule = 0;        // 0 = 使える三角形は全部 SPAWN、1 = banker(持っている数が多いと貯める)
     int wTri = 10;            // 持っている三角形(相手に取られるものは −)
     int wReady = 4;           // 使った三角形で、3つの角が空いたもの
     int wHouse = 1;           // 自分のものの家
@@ -565,7 +567,7 @@ struct Params {
     int wPred = 60;           // 予測した相手の動きでの点数の重み(x10。静止 : 予測 = 10 : wPred)
     int searchMs = 30;        // 1ターンの持ち時間(1ターン目は 400ms)
     int predShare = 30;       // そのうち予測に使う割合(%)
-    int wPred0 = 0;           // predDepth 2 のとき、「予測なしで動く相手」の予測も足す重み(x10)
+    int wPred0 = 30;          // predDepth 2 のとき、「予測なしで動く相手」の予測も足す重み(x10)
     int predDepth = 2;        // 予測の深さ(0 = 予測なし、1 = 相手は予測なしで動く、2 = 相手も自分を予測して動く)
     int maxStack = 3;         // 余ったユニット: 1つの家に向かうのはこの数まで
     int closeOut = 60;        // 全三角形のこの % 以上を持ったら SPAWN をやめる
@@ -743,7 +745,7 @@ struct Engine {
                     }
                 }
             }
-            if (bt == -1) break;
+            if (bt == -1 || (int)attacks.size() >= P.atkPerTurn) break;
             usedTri[bt] = true;
             hit[bh] = true;
             for (int c : tris[bt].c) freeU[c]--;
@@ -757,11 +759,38 @@ struct Engine {
         int mine = 0;
         for (auto &t : tris) mine += t.owner == 0;
         if (!tris.empty() && mine * 100 >= P.closeOut * (int)tris.size()) return;
+        vector<int> cand;  // 使える三角形(自分のユニットがいる角が spawnMinCorners 以上)
         for (int i = 0; i < (int)tris.size(); i++) {
             if (tris[i].owner != 0 || usedTri[i]) continue;
             int occ = 0;
             for (int c : tris[i].c) occ += mu[c] > 0;
             if (occ < P.spawnMinCorners) continue;
+            cand.push_back(i);
+        }
+        int k = cand.size();
+        if (P.spawnRule == 1 && k > 3) {
+            // banker(Shymohn 型): 4〜7個なら相手に近い半分、8個以上なら「2つ以上の角が相手のもの」だけ。
+            // ただし相手のユニットの方が多い間は 8個以上でも半分(前の版の mimic_banker と同じ規則)
+            vector<pair<int, int>> byDist;
+            for (int i : cand) {
+                int d = INF;
+                for (int c : tris[i].c) d = min(d, opd[c]);
+                byDist.push_back({d, i});
+            }
+            sort(byDist.begin(), byDist.end());
+            vector<int> r;
+            if (k < 8 || myUnits < opUnits) {
+                for (int j = 0; j < (k + 1) / 2; j++) r.push_back(byDist[j].second);
+            } else {
+                for (int i : cand) {
+                    int opCorners = 0;
+                    for (int c : tris[i].c) opCorners += owner(c) == 1;
+                    if (opCorners >= 2) r.push_back(i);
+                }
+            }
+            cand = r;
+        }
+        for (int i : cand) {
             spawns.push_back(i);
             usedTri[i] = true;
         }
@@ -1425,12 +1454,14 @@ struct TopStyle {
 
 static const vector<TopStyle> TOP_STYLES = {
     {"mimic_silver", "ArturBieniek・DomiKo 型: 持っている三角形をほぼ全部 SPAWN、行き先の安全条件、ターン15から ATTACK", {}},
-    {"mimic_silver_noattack", "Arnaud.Net・Shymohn 型: mimic_silver と同じで ATTACK しない", {{"atkTurn", 0}}},
+    {"mimic_silver_noattack", "Arnaud.Net 型: mimic_silver と同じで ATTACK しない", {{"atkTurn", 0}}},
+    {"mimic_silver_banker", "Shymohn 型: 持っている三角形が多いと SPAWN を控えて点を貯める。ATTACK しない",
+     {{"atkTurn", 0}, {"spawnRule", 1}}},
 };
 
 // --set NAME=VALUE で変えられる値の名前
 static map<string, int*> topKnobs(top::Params& p) {
-    return {{"spawnMinCorners", &p.spawnMinCorners}, {"atkTurn", &p.atkTurn}, {"atkMin", &p.atkMin},
+    return {{"spawnMinCorners", &p.spawnMinCorners}, {"atkTurn", &p.atkTurn}, {"atkMin", &p.atkMin}, {"atkPerTurn", &p.atkPerTurn}, {"spawnRule", &p.spawnRule},
             {"wTri", &p.wTri}, {"wReady", &p.wReady}, {"wHouse", &p.wHouse}, {"wKill", &p.wKill},
             {"wLoss", &p.wLoss}, {"wUnsafe", &p.wUnsafe}, {"wRisk", &p.wRisk}, {"wAtkr", &p.wAtkr},
             {"wNear", &p.wNear}, {"wDist", &p.wDist}, {"wStay", &p.wStay}, {"wPred", &p.wPred},

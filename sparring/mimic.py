@@ -94,7 +94,7 @@ def read_turn(n, turn):
     tris = []
     for _ in range(int(input())):
         a, b, c, owner, mc, oc = map(int, input().split())
-        tris.append({"c": (a, b, c), "owner": owner, "me_can": mc == 1})
+        tris.append({"c": (a, b, c), "owner": owner, "me_can": mc == 1, "op_can": oc == 1})
     for _ in range(int(input())):
         input()
     return State(n, turn, mu, ou, adj, tris)
@@ -374,19 +374,625 @@ def decide(st, style):
     return ";".join(out) if out else "WAIT"
 
 
+# ===========================================================================
+# Silver 上位型(mimic_silver など)。E-22 の調査(reports/2026-11-03_E22_silver_top_study.md)をもとにした。
+# 盤面の計算と局所探索のしくみは v3(versions/v3/bot.py)と同じ形で、上位の動きに合わせて次を変えた:
+#   - SPAWN: 持っている三角形のうち、2つ以上の角に自分のユニットがいるものは全部使う(上位は約 97%)
+#   - ATTACK: ターン atk_turn 以降、相手のユニットが atk_min 体以上いる家に、1ターン1発まで
+#   - 相手の動きの予測を2段にする: 「自分を予測して動く相手」を予測する(S0)。
+#     v3 は「予測なしで動く相手」を予測するので、こちらが1段深い
+#   - 行き先の安全条件(R1)は点数に入れられるが、既定は 0(入れると弱くなった。README を参照)
+# 手順の番号(C++ 版の top:: と同じ):
+#   S0 相手の動きを予測する   S1 ATTACK   S2 SPAWN する三角形   S3 守る家   S4 使った三角形の角を空ける
+#   S5 三角形を取りに行く   S6 余ったユニットを1体ずつ散らす   S7 局所探索   S8 コマンド
+# ===========================================================================
+import random
+import time
+
+TOP_DEFAULTS = dict(
+    spawn_min_corners=2,  # SPAWN する三角形: 自分のユニットがいる角の数がこれ以上
+    spawn_rule=0,         # 0 = 使える三角形は全部、1 = banker(持っている数が多いと貯める)
+    atk_turn=15,          # このターンから ATTACK する(0 = しない)
+    atk_min=3,            # ATTACK する家の相手のユニット数
+    atk_per_turn=1,       # 1ターンの ATTACK の上限
+    w_tri=10, w_ready=4, w_house=1, w_kill=5, w_loss=8,
+    w_unsafe=0,           # 行き先の安全条件(R1)を満たさない家のユニット(減点)
+    w_risk=2, w_atkr=3, w_near=1, w_dist=2,
+    w_stay=0,             # その場に残るユニット(減点)
+    w_pred=60,            # 予測した相手の動きでの点数の重み(x10)
+    w_pred0=30,           # 深さ 2 のとき、「予測なしで動く相手」の予測も足す重み(x10)
+    pred_depth=2,         # 予測の深さ(0 = なし、1 = 相手は予測なし、2 = 相手も自分を予測する)
+    search_ms=30, pred_share=30, max_stack=3, close_out=60,
+)
+
+TOP_STYLES = {
+    "mimic_silver": {},                                        # ArturBieniek・DomiKo 型
+    "mimic_silver_noattack": {"atk_turn": 0},                  # Arnaud.Net 型
+    "mimic_silver_banker": {"atk_turn": 0, "spawn_rule": 1},   # Shymohn 型
+}
+
+
+class TopEngine:
+    def __init__(self, P, st, swap):
+        """swap = True: 相手の側から見る(S0 の予測用)"""
+        self.P = P
+        self.n, self.turn, self.adj, self.dist = st.n, st.turn, st.adj, st.dist
+        self.mu = list(st.ou if swap else st.mu)
+        self.ou = list(st.mu if swap else st.ou)
+        self.tris = []
+        for t in st.tris:
+            t = dict(t)
+            if swap:
+                if t["owner"] != -1:
+                    t["owner"] = 1 - t["owner"]
+                t["me_can"], t["op_can"] = t["op_can"], t["me_can"]
+            self.tris.append(t)
+        n = self.n
+        self.tris_of = [[] for _ in range(n)]
+        for i, t in enumerate(self.tris):
+            for c in t["c"]:
+                self.tris_of[c].append(i)
+        self.opd = [min([self.dist[h][x] for x in range(n) if self.ou[x] > 0] or [INF]) for h in range(n)]
+        self.my_units, self.op_units = sum(self.mu), sum(self.ou)
+        # 隣の家すべてで相手が多い: このターンそこにいると死ぬ
+        self.trap = [bool(self.adj[h]) and all(self.ou[v] > self.mu[v] for v in self.adj[h]) for h in range(n)]
+        self.free = list(self.mu)
+        self.have = [0] * n
+        self.forbidden = [False] * n
+        self.moves, self.spawns, self.attacks = [], [], []
+        self.used = [False] * len(self.tris)
+        self.op_pred = None
+        self.op_pred0 = None
+
+    # ---- 小さな道具 ----
+    def owner(self, h):
+        return owner_of(self, self.mu, self.ou, h)
+
+    def threat(self, h):
+        return max([self.ou[h]] + [self.ou[v] for v in self.adj[h]])
+
+    def safe(self, i):
+        return sum(1 for c in self.tris[i]["c"] if self.opd[c] <= 2) < 2
+
+    def need_cap(self, h):
+        return max(1, self.ou[h] + 1, self.threat(h))
+
+    def need_sur(self, h):
+        return max(1, self.ou[h] + 1)
+
+    def need_guard(self, h):
+        return max(1, self.threat(h) + 1)
+
+    def recycle_candidates(self):
+        res = []
+        for i, t in enumerate(self.tris):
+            if (t["owner"] == -1 and not t["me_can"]) or self.used[i]:
+                if sum(1 for c in t["c"] if self.opd[c] <= 1) < 2:
+                    res.append(i)
+        return res
+
+    def nearest_free(self, c):
+        best = -1
+        for h in range(self.n):
+            if self.free[h] > 0 and self.pd[c][h] < INF and (best == -1 or self.pd[c][h] < self.pd[c][best]):
+                best = h
+        return best
+
+    def send(self, h, c, k):
+        self.free[h] -= k
+        self.have[c] += k
+        for _ in range(k):
+            if h != c:
+                self.moves.append((h, c))
+
+    # ---- S1 ATTACK ----
+    def s1_attacks(self):
+        """自分の三角形の3つの角に動かないユニットが1体ずつあり、角の隣の家に相手が atk_min 体以上。
+        ターン atk_turn 以降、1つの家に1発、1ターン atk_per_turn 発まで。自分のユニットもいる家を少し優先"""
+        P = self.P
+        if P["atk_turn"] <= 0 or self.turn < P["atk_turn"]:
+            return
+        hit = [False] * self.n
+        while True:
+            bt, bh, bv = -1, -1, 0
+            for i, t in enumerate(self.tris):
+                if t["owner"] != 0 or self.used[i] or any(self.free[c] < 1 for c in t["c"]):
+                    continue
+                for h in range(self.n):
+                    if hit[h] or self.ou[h] < P["atk_min"]:
+                        continue
+                    if not any(h in self.adj[c] for c in t["c"]):
+                        continue
+                    val = self.ou[h] * 2 + (1 if self.mu[h] > 0 else 0)
+                    if val > bv:
+                        bt, bh, bv = i, h, val
+            if bt == -1 or len(self.attacks) >= P["atk_per_turn"]:
+                break
+            self.used[bt] = True
+            hit[bh] = True
+            for c in self.tris[bt]["c"]:
+                self.free[c] -= 1
+            self.attacks.append((bt, bh))
+
+    # ---- S2 SPAWN ----
+    def s2_spawns(self):
+        P = self.P
+        mine = sum(1 for t in self.tris if t["owner"] == 0)
+        if self.tris and mine * 100 >= P["close_out"] * len(self.tris):
+            return  # 全三角形の close_out % 以上: 80% 支配を狙って SPAWN をやめる
+        cand = [i for i, t in enumerate(self.tris)
+                if t["owner"] == 0 and not self.used[i]
+                and sum(1 for c in t["c"] if self.mu[c] > 0) >= P["spawn_min_corners"]]
+        k = len(cand)
+        if P["spawn_rule"] == 1 and k > 3:
+            # banker: 4〜7個なら相手に近い半分、8個以上なら2つ以上の角が相手のものだけ(相手のユニットが多い間は半分)
+            by_dist = sorted((min(self.opd[c] for c in self.tris[i]["c"]), i) for i in cand)
+            if k < 8 or self.my_units < self.op_units:
+                cand = [i for _, i in by_dist[:(k + 1) // 2]]
+            else:
+                cand = [i for i in cand if sum(1 for c in self.tris[i]["c"] if self.owner(c) == 1) >= 2]
+        for i in cand:
+            self.spawns.append(i)
+            self.used[i] = True
+
+    # ---- S3 守る家(v3 と同じ) ----
+    def s3_guards(self):
+        T = len(self.tris)
+        recycle_corner = [False] * self.n
+        for i in self.recycle_candidates():
+            for c in self.tris[i]["c"]:
+                recycle_corner[c] = True
+        uncovered = [i for i in range(T) if self.tris[i]["owner"] == 0 and not self.used[i] and not self.safe(i)]
+        covered = [False] * T
+        while True:
+            left = [i for i in uncovered if not covered[i]]
+            if not left:
+                break
+            cand = set(c for i in left for c in self.tris[i]["c"])
+            best, best_key = -1, None
+            for g in range(self.n):
+                if g not in cand or self.trap[g]:
+                    continue
+                need = self.need_guard(g)
+                avail = self.free[g] + sum(self.free[v] for v in self.adj[g])
+                if avail < need:
+                    continue
+                cover = sum(1 for i in self.tris_of[g] if i in left)
+                key = (0 if recycle_corner[g] else 1, cover * 1000 // need, min(self.free[g], need), -g)
+                if best == -1 or key > best_key:
+                    best, best_key = g, key
+            if best == -1:
+                break
+            need = self.need_guard(best)
+            k = min(self.free[best], need)
+            self.send(best, best, k)
+            need -= k
+            for v in self.adj[best]:
+                if need == 0:
+                    break
+                k = min(self.free[v], need)
+                if k > 0:
+                    self.send(v, best, k)
+                    need -= k
+            for i in self.tris_of[best]:
+                covered[i] = True
+
+    # ---- S4 使った三角形の角を空ける ----
+    def blocked(self, h):
+        return self.forbidden[h] or self.trap[h]
+
+    def can_leave_all(self):
+        for h in range(self.n):
+            if self.forbidden[h] and self.free[h] > 0 and not any(not self.blocked(v) for v in self.adj[h]):
+                return False
+        return True
+
+    def s4_recycle(self):
+        for i in self.recycle_candidates():
+            t = self.tris[i]
+            if any(self.have[c] > 0 for c in t["c"]):
+                continue
+            added = [c for c in t["c"] if not self.forbidden[c]]
+            for c in added:
+                self.forbidden[c] = True
+            if not self.can_leave_all():
+                for c in added:
+                    self.forbidden[c] = False
+        self.pd = []
+        for c in range(self.n):  # 通れない家を避けた距離
+            d = [INF] * self.n
+            d[c] = 0
+            q = deque([c])
+            while q:
+                u = q.popleft()
+                if u != c and self.blocked(u):
+                    continue
+                for v in self.adj[u]:
+                    if d[v] == INF:
+                        d[v] = d[u] + 1
+                        q.append(v)
+            self.pd.append(d)
+
+    # ---- S5 三角形を取りに行く(角は「立つ」か「隣の家すべてを押さえる」) ----
+    def secured(self, c):
+        if self.have[c] >= self.need_cap(c):
+            return True
+        return bool(self.adj[c]) and all(self.have[v] >= self.need_sur(v) for v in self.adj[c])
+
+    def fill_cost(self, h, need):
+        if self.blocked(h):
+            return INF
+        deficit = need - self.have[h]
+        if deficit <= 0:
+            return 0
+        f = self.nearest_free(h)
+        return INF if f == -1 else deficit * (self.pd[h][f] + 1)
+
+    def capture_cost(self, i):
+        t = self.tris[i]["c"]
+        occ = []
+        for c in t:
+            if self.secured(c):
+                occ.append(0)
+            elif self.trap[c] or self.forbidden[c]:
+                occ.append(INF)
+            else:
+                occ.append(self.fill_cost(c, self.need_cap(c)))
+        best, sur = INF, -1
+        if all(x < INF for x in occ):
+            best = sum(occ)
+        for k in range(3):
+            a, b = (k + 1) % 3, (k + 2) % 3
+            if occ[a] >= INF or occ[b] >= INF or self.secured(t[k]) or not self.adj[t[k]]:
+                continue
+            s = 0
+            for v in self.adj[t[k]]:
+                if v in (t[a], t[b]):
+                    continue
+                s += self.fill_cost(v, self.need_sur(v))
+                if s >= INF:
+                    break
+            if s >= INF:
+                continue
+            if occ[a] + occ[b] + s < best:
+                best, sur = occ[a] + occ[b] + s, k
+        return best, sur
+
+    def fill(self, h, need):
+        while self.have[h] < need:
+            f = self.nearest_free(h)
+            if f == -1:
+                break
+            self.send(f, h, 1)
+
+    def s5_capture(self):
+        T = len(self.tris)
+        is_target = [t["owner"] != 0 and t["me_can"] for t in self.tris]
+        near_t = []
+        for i in range(T):
+            mark = set(j for c in self.tris[i]["c"] for j in self.tris_of[c])
+            near_t.append([j for j in range(T) if j in mark and is_target[j]])
+        picked = [False] * T
+        while sum(self.free) > 0:
+            best, best_sur, best_gain, best_cost = -1, -1, 0, 0
+            for i in range(T):
+                if not is_target[i] or picked[i]:
+                    continue
+                cost, sur = self.capture_cost(i)
+                if cost == 0 or cost >= INF:
+                    continue
+                ci = self.tris[i]["c"]
+                gain = 0
+                for j in near_t[i]:  # これで3つの角がそろう三角形の数(相手のものは 2)
+                    after = all(self.secured(c) or c in ci for c in self.tris[j]["c"])
+                    now = all(self.secured(c) for c in self.tris[j]["c"])
+                    if after and not now:
+                        gain += 2 if self.tris[j]["owner"] == 1 else 1
+                if (best == -1 or gain * best_cost > best_gain * cost
+                        or (gain * best_cost == best_gain * cost and cost < best_cost)):
+                    best, best_sur, best_gain, best_cost = i, sur, gain, cost
+            if best == -1:
+                break
+            picked[best] = True
+            t = self.tris[best]["c"]
+            for k in range(3):
+                if k != best_sur and not self.secured(t[k]):
+                    self.fill(t[k], self.need_cap(t[k]))
+            if best_sur != -1 and not self.secured(t[best_sur]):
+                for v in self.adj[t[best_sur]]:
+                    self.fill(v, self.need_sur(v))
+
+    # ---- S6 余ったユニットを1体ずつ、まだ自分のものでない一番近い家へ ----
+    def s6_leftover(self):
+        claimed = [0] * self.n
+        for h in range(self.n):
+            while self.free[h] > 0:
+                best = -1
+                for x in range(self.n):
+                    if x == h or self.blocked(x) or self.owner(x) == 0 or self.pd[x][h] >= INF:
+                        continue
+                    if self.have[x] + claimed[x] >= self.P["max_stack"]:
+                        continue
+                    if best == -1 or (self.pd[x][h], claimed[x], self.ou[x]) < (self.pd[best][h], claimed[best], self.ou[best]):
+                        best = x
+                if best == -1 and self.blocked(h):
+                    best = next((v for v in self.adj[h] if not self.blocked(v)), -1)
+                if best == -1:
+                    self.send(h, h, self.free[h])
+                    break
+                claimed[best] += 1
+                self.send(h, best, 1)
+
+    # ---- S7 局所探索 ----
+    def next_step(self, h, c):
+        d = self.pd[c]
+        if d[h] < INF:
+            for v in self.adj[h]:
+                if d[v] == d[h] - 1 and (v == c or not self.blocked(v)):
+                    return v
+        if self.blocked(h):
+            for v in self.adj[h]:
+                if not self.blocked(v):
+                    return v
+        return -1
+
+    def spawn_corner_first(self, i):
+        """自分のユニットがいる角のうち、取れる三角形に一番近い角"""
+        target = set(c for t in self.tris if t["owner"] != 0 and t["me_can"] for c in t["c"])
+        best, best_key = -1, None
+        for k, c in enumerate(self.tris[i]["c"]):
+            if self.trap[c]:
+                continue
+            d = min([self.dist[c][x] for x in target] or [INF])
+            key = (0 if self.mu[c] > 0 else 1, d)
+            if best == -1 or key < best_key:
+                best, best_key = k, key
+        return 0 if best == -1 else best
+
+    def build_units(self):
+        spent = [0] * self.n
+        self.attacked = [False] * self.n
+        for i, h in self.attacks:
+            for c in self.tris[i]["c"]:
+                spent[c] += 1
+            self.attacked[h] = True
+        left = [self.mu[h] - spent[h] for h in range(self.n)]
+        self.units = []  # [出発, 目的地, このターンの1歩]
+        for a, b in self.moves:
+            if left[a] <= 0:
+                continue
+            v = self.next_step(a, b)
+            left[a] -= 1
+            self.units.append([a, b, a if v == -1 else v])
+        for h in range(self.n):
+            self.units += [[h, h, h] for _ in range(left[h])]
+        self.spawn_at = [self.spawn_corner_first(i) for i in self.spawns]
+        self.attackable = [False] * self.n  # 相手の三角形が次のターンに ATTACK できる家
+        for t in self.tris:
+            if t["owner"] == 1 and all(self.ou[c] >= 1 for c in t["c"]):
+                for c in t["c"]:
+                    for v in self.adj[c]:
+                        self.attackable[v] = True
+
+    def evaluate(self):
+        P = self.P
+        my, moved = [0] * self.n, [False] * self.n
+        base = 0
+        for frm, target, at in self.units:
+            my[at] += 1
+            if at != frm:
+                moved[at] = True
+            else:
+                base -= P["w_stay"]
+            base -= P["w_dist"] * self.dist[at][target]
+        for k, i in enumerate(self.spawns):
+            c = self.tris[i]["c"][self.spawn_at[k]]
+            my[c] += 1
+            moved[c] = True
+        op = [0 if self.attacked[h] else self.ou[h] for h in range(self.n)]
+        s = self.eval_with(my, op, moved, True)
+        if self.op_pred is None:
+            return base + s
+        w0 = P["w_pred0"] if self.op_pred0 is not None else 0
+        r = base * (10 + P["w_pred"] + w0) + s * 10 + P["w_pred"] * self.eval_with(my, self.op_pred, moved, False)
+        if w0 > 0:
+            r += w0 * self.eval_with(my, self.op_pred0, moved, False)
+        return r
+
+    def eval_with(self, my, op, moved, with_risk):
+        """ターンの終わりの盤面の点数(審判と同じ順: 囲まれて死ぬ → 家の持ち主 → 三角形)"""
+        P, n, adj = self.P, self.n, self.adj
+        adv_me = [my[h] > op[h] for h in range(n)]
+        adv_op = [op[h] > my[h] for h in range(n)]
+        my2, op2 = list(my), list(op)
+        lost = killed = 0
+        for h in range(n):
+            if not adj[h]:
+                continue
+            if my[h] > 0 and all(adv_op[v] for v in adj[h]):
+                lost += my[h]
+                my2[h] = 0
+            if op[h] > 0 and all(adv_me[v] for v in adj[h]):
+                killed += op[h]
+                op2[h] = 0
+        own = [owner_of(self, my2, op2, h) for h in range(n)]
+        houses = own.count(0)
+        held = ready = theirs = near_tri = 0
+        for i, t in enumerate(self.tris):
+            c = t["c"]
+            owner = -1 if self.used[i] else t["owner"]
+            me_can = False if self.used[i] else t["me_can"]
+            empty_me = all(my2[x] == 0 for x in c)
+            empty_op = all(op2[x] == 0 for x in c)
+            can_me = owner != 0 if owner != -1 else (me_can or empty_me)
+            can_op = owner != 1 if owner != -1 else (t["op_can"] or empty_op)
+            o = owner
+            if can_me and all(own[x] == 0 for x in c):
+                o = 0
+            if can_op and all(own[x] == 1 for x in c):
+                o = 1
+            if o == 0:
+                held += 1
+            elif o == 1:
+                theirs += 1
+            elif not me_can and empty_me:
+                ready += 1
+            if P["w_near"] > 0 and o != 0 and (can_me or empty_me):
+                missing = [x for x in c if own[x] != 0]
+                if len(missing) <= 2 and all(any(my2[v] > 0 for v in adj[x]) for x in missing):
+                    near_tri += 1
+        risky = unsafe = exposed = 0
+        if with_risk:
+            for h in range(n):
+                if my2[h] == 0 or not adj[h]:
+                    continue
+                # 隣の家それぞれで、相手の数 + その隣の相手の一番多い集団 > 自分の数(v3 と同じ)
+                if all(op2[v] + max([op2[w] for w in adj[v]] or [0]) > my2[v] for v in adj[h]):
+                    risky += my2[h]
+                # R1(動かした先・SPAWN した先): 隣に「相手の数 + その隣の相手の合計 <= 自分の数」の家が1つもない
+                if moved[h] and P["w_unsafe"] > 0:
+                    if not any(op2[v] + sum(op2[w] for w in adj[v]) <= my2[v] for v in adj[h]):
+                        unsafe += my2[h]
+            if P["w_atkr"] > 0:
+                exposed = sum(my2[h] - 2 for h in range(n) if self.attackable[h] and my2[h] > 2)
+        return (P["w_tri"] * (held - theirs) + P["w_ready"] * ready + P["w_house"] * houses
+                + P["w_kill"] * killed - P["w_loss"] * lost - P["w_risk"] * risky
+                - P["w_unsafe"] * unsafe - P["w_atkr"] * exposed + P["w_near"] * near_tri)
+
+    def sweep(self, deadline):
+        """1体ずつ一番良い1歩に変える(SPAWN は角)。変わらなくなるまで"""
+        cur = self.evaluate()
+        improved = True
+        while improved and time.time() < deadline:
+            improved = False
+            for u in self.units:
+                keep = best_at = u[2]
+                best = cur
+                for v in [u[0]] + self.adj[u[0]]:
+                    if v == keep:
+                        continue
+                    u[2] = v
+                    s = self.evaluate()
+                    if s > best:
+                        best, best_at = s, v
+                u[2] = best_at
+                if best_at != keep:
+                    cur, improved = best, True
+            for k in range(len(self.spawns)):
+                keep = best_at = self.spawn_at[k]
+                best = cur
+                for c in range(3):
+                    if c == keep:
+                        continue
+                    self.spawn_at[k] = c
+                    s = self.evaluate()
+                    if s > best:
+                        best, best_at = s, c
+                self.spawn_at[k] = best_at
+                if best_at != keep:
+                    cur, improved = best, True
+        return cur
+
+    def s7_refine(self, deadline):
+        """S7: 1体ずつ変えたあと、時間いっぱい 2〜3体を同時に変えて、点数が上がれば採用"""
+        cur = self.sweep(deadline)
+        if not self.units:
+            return
+        rng = random.Random(12345 + self.turn)
+        while time.time() < deadline:
+            undo = []
+            for _ in range(2 + rng.randrange(2)):
+                u = self.units[rng.randrange(len(self.units))]
+                opts = [u[0]] + self.adj[u[0]]
+                undo.append((u, u[2]))
+                u[2] = opts[rng.randrange(len(opts))]
+            if self.evaluate() > cur:
+                cur = self.sweep(deadline)
+            else:
+                for u, at in reversed(undo):
+                    u[2] = at
+
+    def end_positions(self):
+        r = [(frm, at) for frm, _, at in self.units]
+        r += [(-1, self.tris[i]["c"][self.spawn_at[k]]) for k, i in enumerate(self.spawns)]
+        return r
+
+    def prediction_of(self, enemy_end):
+        r = [0] * self.n
+        for frm, at in enemy_end:
+            if frm < 0 or not self.attacked[frm]:
+                r[at] += 1
+        return r
+
+    # ---- S8 コマンド ----
+    def commands(self):
+        out, moves = [], {}
+        for frm, _, at in self.units:
+            if at != frm:
+                moves[(frm, at)] = moves.get((frm, at), 0) + 1
+        out += [f"MOVE {a} {b} {k}" for (a, b), k in moves.items()]
+        for i, h in self.attacks:
+            out.append("ATTACK " + " ".join(str(x) for x in self.tris[i]["c"]) + f" {h}")
+        for k, i in enumerate(self.spawns):
+            c, a = self.tris[i]["c"], self.spawn_at[k]
+            out.append(f"SPAWN {c[a]} {c[(a + 1) % 3]} {c[(a + 2) % 3]}")
+        return ";".join(out) if out else "WAIT"
+
+
+def top_plan_side(st, P, swap, depth, start, budget_ms):
+    """1つの側の計画。depth >= 1 なら、まず相手の側を depth - 1 で計画して予測に使う(S0)"""
+    predict = depth >= 1 and P["w_pred"] > 0
+    predict0 = depth >= 2 and P["w_pred0"] > 0
+    sub = budget_ms * P["pred_share"] // 100
+    enemy_end = enemy_end0 = None
+    if predict0:  # 予測なしで動く相手(深さ 0)
+        enemy_end0 = top_plan_side(st, P, not swap, 0, start, sub // 2).end_positions()
+    if predict:
+        enemy_end = top_plan_side(st, P, not swap, depth - 1, start, sub).end_positions()
+    g = TopEngine(P, st, swap)
+    g.s1_attacks()
+    g.s2_spawns()
+    g.s3_guards()
+    g.s4_recycle()
+    g.s5_capture()
+    g.s6_leftover()
+    g.build_units()
+    if predict:
+        g.op_pred = g.prediction_of(enemy_end)
+    if predict0:
+        g.op_pred0 = g.prediction_of(enemy_end0)
+    g.s7_refine(start + budget_ms / 1000.0)
+    return g
+
+
+def top_decide(st, P):
+    budget = 400 if st.turn == 1 else P["search_ms"]
+    return top_plan_side(st, P, False, P["pred_depth"], time.time(), budget).commands()
+
+
 def main():
     name = "mimic_spawner"
     args = sys.argv[1:]
     if "--list" in args:
-        for k in STYLES:
+        for k in list(STYLES) + list(TOP_STYLES):
             print(k)
         return
     if "--style" in args:
         name = args[args.index("--style") + 1]
-    if name not in STYLES:
+    if name not in STYLES and name not in TOP_STYLES:
         print(f"unknown style: {name}", file=sys.stderr)
         sys.exit(2)
-    style = STYLES[name]
+    style = STYLES.get(name)
+    params = None
+    if name in TOP_STYLES:
+        params = dict(TOP_DEFAULTS, **TOP_STYLES[name])
+        # --set name=value(C++ 版の --set と同じ値。名前は Python ではスネークケース)
+        for k, a in enumerate(args):
+            if a == "--set" and k + 1 < len(args):
+                key, val = args[k + 1].split("=")
+                params[key] = int(val)
+        if "--no-attack" in args:  # リーグ1(Bronze)用
+            params["atk_turn"] = 0
     n = int(input())
     for _ in range(n):
         input()
@@ -398,7 +1004,7 @@ def main():
         except EOFError:
             return
         try:
-            out = decide(st, style)
+            out = top_decide(st, params) if params is not None else decide(st, style)
         except Exception as e:  # 落ちるより動き続ける方を優先
             print(f"turn {turn}: strategy error: {e}", file=sys.stderr)
             out = "WAIT"
