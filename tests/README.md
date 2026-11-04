@@ -22,6 +22,7 @@ bot のテストは、すべてこのリポジトリのスクリプトを実行�
 | 総当たり | 全 bot(v1、v2、まね bot 3、練習相手 12 の 17 個。`--add v3` で追加)どうしの勝率表・順位表 | `python tests/round_robin.py [--league 2] [-n 20]` | `logs/round_robin/L<リーグ>_s<seed>n<数>/`(組ごとの CSV と `summary.md`) |
 | **標準評価** | 新しいバージョンを、決まった相手・seed・試合数・リーグで前のバージョンと同じ物差しで測る | `python tests/evaluate.py v3`(下を参照) | `reports/eval/`(Markdown・CSV・`history.csv`) |
 | CodinGame のテストゲーム | 本物のサーバーで、ボスや他のプレイヤーと対戦する | `python tests/cg_test.py v3 --opponent boss`(下を参照) | `logs/test_<game_id>_<bot名>.log` |
+| ランキング戦のログの取得 | 提出した bot のランキング戦のログを集める(テストゲームの回数を使わない) | `python tools/fetch_battles.py`(取得する提出は中の `SUBS` で指定。スクリプトのあるチェックアウトの `logs/` に書くので、メインの作業フォルダで実行する) | `logs/battle_<版>_<game_id>.log`、`logs/battles_index.json` |
 | ログ分析 | ログ(CodinGame・シミュレーター)を再生し、序盤の取得数・SPAWN・MOVE・1体 MOVE・囲まれた数などを出す(E-21 の指標) | `python tests/log_stats.py [ログ or フォルダ] [--player top\|me\|0\|1\|名前]` | 画面。`--csv` で 1ターン1行 |
 
 ## 標準評価(`evaluate.py`)
