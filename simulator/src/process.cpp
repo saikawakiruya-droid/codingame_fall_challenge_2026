@@ -108,28 +108,48 @@ void BotProcess::stop() {
     CloseHandle((HANDLE)proc_);
 }
 #else
+// Linux: bots are started from several game threads at once.
+//  - All pipe ends are created with O_CLOEXEC (atomically, pipe2), so a bot started by another thread never
+//    inherits another game's pipes. Before, the ends were plain pipe() + a later fcntl, and a fork in another
+//    thread in between copied them into an unrelated bot: that bot kept the other game's stdin open (no EOF)
+//    and its stdout open, so stop() waited forever for the reader thread.
+//  - dup2 onto 0/1/2 clears O_CLOEXEC, so only the bot's own stdin/stdout/stderr survive exec.
+//  - The child gets its own process group and stop() kills the whole group: /bin/sh (dash) may fork the bot
+//    instead of exec-ing it, and killing only sh left the bot running with the pipes open.
 bool BotProcess::start() {
-    int in[2], out[2], err[2];
-    if (pipe(in) || pipe(out) || pipe(err)) return false;
+    static std::once_flag sigOnce;
+    std::call_once(sigOnce, [] { signal(SIGPIPE, SIG_IGN); });
+    int in[2] = {-1, -1}, out[2] = {-1, -1}, err[2] = {-1, -1};
+    auto closeAll = [&] {
+        for (int fd : {in[0], in[1], out[0], out[1], err[0], err[1]})
+            if (fd >= 0) close(fd);
+    };
+    if (pipe2(in, O_CLOEXEC) || pipe2(out, O_CLOEXEC) || pipe2(err, O_CLOEXEC)) {
+        closeAll();
+        return false;
+    }
     pid_t pid = fork();
-    if (pid < 0) return false;
+    if (pid < 0) {
+        closeAll();
+        return false;
+    }
     if (pid == 0) {
+        setpgid(0, 0);
+        signal(SIGPIPE, SIG_DFL);
         dup2(in[0], 0);
         dup2(out[1], 1);
         dup2(err[1], 2);
-        for (int fd : {in[0], in[1], out[0], out[1], err[0], err[1]}) close(fd);
         execl("/bin/sh", "sh", "-c", cmd_.c_str(), (char*)nullptr);
         _exit(127);
     }
+    setpgid(pid, pid);  // also from the parent, so the group exists before stop() can run
     close(in[0]);
     close(out[1]);
     close(err[1]);
-    for (int fd : {in[1], out[0], err[0]}) fcntl(fd, F_SETFD, FD_CLOEXEC);
     pid_ = pid;
     inW_ = in[1];
     outR_ = out[0];
     errR_ = err[0];
-    signal(SIGPIPE, SIG_IGN);
     started_ = true;
     outThread_ = std::thread([this] { readLoop(false); });
     errThread_ = std::thread([this] { readLoop(true); });
@@ -177,6 +197,7 @@ void BotProcess::readLoop(bool isErr) {
 void BotProcess::stop() {
     if (!started_) return;
     started_ = false;
+    kill(-pid_, SIGKILL);  // the whole group: sh and the bot it may have forked
     kill(pid_, SIGKILL);
     waitpid(pid_, nullptr, 0);
     close(inW_);
