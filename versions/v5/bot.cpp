@@ -44,6 +44,7 @@ static int NEAR_MISSING = 2;  // W_NEAR counts triangles with at most this many 
 static int CAP_THREAT = 1;  // 1: units sent to a corner also match the enemy units next to it
 static int W_DIST = 2;    // one step between a unit and its planned target
 static int SEARCH_MS = 30;
+static int TIME_SCALE = 100;  // local tests: percent of every time budget (12 = about the compute of CodinGame)
 // (B-9) prediction depth: depth 0 assumes the enemy stays; depth d predicts the enemy as a player of
 // every depth k < d (the enemy of depth k predicts us with depth k - 1, and so on), and scores the end
 // of the turn against each prediction with weight WPk (x10, against 10 for "the enemy stays")
@@ -1314,7 +1315,7 @@ int main(int argc, char **argv) {
     // local tests only: NAME=VALUE overrides a weight (the submitted bot gets no arguments)
     map<string, int *> knobs = {{"W_TRI", &W_TRI},   {"W_READY", &W_READY}, {"W_HOUSE", &W_HOUSE},
                                 {"W_KILL", &W_KILL}, {"W_LOSS", &W_LOSS},   {"W_RISK", &W_RISK},
-                                {"W_DIST", &W_DIST}, {"SEARCH_MS", &SEARCH_MS}, {"W_ATKR", &W_ATKR}, {"RISK_MODE", &RISK_MODE},
+                                {"W_DIST", &W_DIST}, {"SEARCH_MS", &SEARCH_MS}, {"TIME_SCALE", &TIME_SCALE}, {"W_ATKR", &W_ATKR}, {"RISK_MODE", &RISK_MODE},
                                 {"RECYCLE_COST", &RECYCLE_COST}, {"RISKY_COST", &RISKY_COST}, {"UNIT_GAIN_DIV", &UNIT_GAIN_DIV},
                                 {"DEMAND_MUL", &DEMAND_MUL}, {"ATTACK_MIN", &ATTACK_MIN}, {"MAX_STACK", &MAX_STACK}, {"W_NEAR", &W_NEAR}, {"CAP_THREAT", &CAP_THREAT},
                                 {"PRED_SHARE", &PRED_SHARE}, {"TIME_LOG", &TIME_LOG}, {"NEAR_MISSING", &NEAR_MISSING},
@@ -1337,9 +1338,9 @@ int main(int argc, char **argv) {
         Input in;
         if (!in.read(n)) return 0;
         auto start = chrono::steady_clock::now();
-        int budget = turn == 1 ? 400 : SEARCH_MS;
+        long long budget = (long long)(turn == 1 ? 400 : SEARCH_MS) * 10 * TIME_SCALE;  // microseconds
         // 0-7. predict the enemy (step 0, inside planSide), then plan our turn
-        Game g = planSide(in, turn, false, PRED_DEPTH, start + chrono::milliseconds(budget));
+        Game g = planSide(in, turn, false, PRED_DEPTH, start + chrono::microseconds(budget));
         vector<string> cmds = g.step8Commands();
         string out;
         for (size_t i = 0; i < cmds.size(); i++) out += (i ? ";" : "") + cmds[i];

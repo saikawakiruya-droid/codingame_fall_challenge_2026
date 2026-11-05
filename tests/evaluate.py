@@ -93,6 +93,8 @@ def main():
     ap.add_argument("--only", default="", help="相手をこれだけにする(コンマ区切り。標準の条件ではない。試作の確認用)")
     ap.add_argument("--add", action="append", default=[], help="相手を足す(v1 / path.cpp / 名前=path.cpp)")
     ap.add_argument("--cg-time", action="store_true", help="CodinGame と同じ制限時間(1000 / 50ms)")
+    ap.add_argument("--cg-compute", action="store_true",
+                    help="自分と相手の bot を CodinGame 相当の計算量にする(simlib.cg_compute。手元は CodinGame の約 8〜17 倍速い)")
     ap.add_argument("--jobs", type=int, default=3, help="同時に回す相手の数")
     ap.add_argument("--threads", type=int, default=0, help="1相手の sim match のスレッド数(既定: コア数 / jobs)")
     ap.add_argument("--save-logs", action="store_true")
@@ -105,15 +107,18 @@ def main():
     opps = opponents(args, me)
     if not opps:
         sys.exit("相手がいない")
+    if args.cg_compute:
+        me = simlib.cg_compute(me)
+        opps = [simlib.cg_compute(o) for o in opps]
     threads = args.threads or max(1, (os.cpu_count() or 4) // args.jobs)
     stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-    cond = f"L{args.league}_s{args.seed}n{args.n}" + ("_cg" if args.cg_time else "")
+    cond = f"L{args.league}_s{args.seed}n{args.n}" + ("_cg" if args.cg_time else "") + ("_cgc" if args.cg_compute else "")
     run = f"{me.name}_{cond}_{stamp}"
     out = args.out or simlib.reports_dir("eval")
     os.makedirs(out, exist_ok=True)
     work = simlib.logs_dir("eval", run)
     standard = (args.league, args.seed, args.n) == (STANDARD["league"], STANDARD["seed"], STANDARD["n"]) \
-        and not args.cg_time and not args.only
+        and not args.cg_time and not args.only and not args.cg_compute
 
     t0 = time.time()
     print(f"評価: {me.name}({os.path.relpath(me.src, simlib.REPO)})  条件 {cond}  相手 {len(opps)}")

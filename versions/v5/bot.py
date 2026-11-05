@@ -1,8 +1,9 @@
 """Fall Challenge 2026 bot v5(作業途中・未提出。読む用の Python 版)。
 
-v5 の C++ 版(versions/v5/bot.cpp)で今までに変えたのは、結果を変えない高速化だけ(手順 7 の点数を
-64ビットのマスクで計算、同じ予測の盤面をまとめる、入れ替えても同じユニットを局所探索で飛ばす、
-距離表を1ターン1回、O3 の pragma)。そのため、この Python 版のロジックは v4 と同じ。
+v5 の C++ 版(versions/v5/bot.cpp)で今までに変えたのは、結果を変えない高速化(手順 7 の点数を
+64ビットのマスクで計算、同じ予測の盤面をまとめる、距離表を1ターン1回、O3 の pragma)と、
+局所探索で入れ替えても同じユニットを飛ばすこと(この Python 版にも入れた)。マスクでの計算は
+C++ だけの書き方で、点数は evaluate と同じ。
 既定値の変更(予測の深さ 2 など)はまだ入れていない(versions/v5/README.md の「残っていること」)。
 
 以下は v4 の説明。
@@ -53,6 +54,7 @@ NEAR_MISSING = 2    # W_NEAR で数えるのは、まだ自分のものでない
 CAP_THREAT = 1      # 1: 角に送る数を、隣にいる相手の数にも合わせる
 W_DIST = 2          # ユニットと、計画した目的地との距離 1歩ごと
 SEARCH_MS = 30      # 手順 7 の持ち時間(ターンの始めから)
+TIME_SCALE = 100    # 手元のテスト用: 持ち時間の %(C++ 版の TIME_SCALE。12 で CodinGame 相当の計算量)
 PRED_SHARE = 30     # 持ち時間のうち、相手の予測に使う割合(%)
 W_UNSAFE = 0        # (G-24)相手がどう動いても囲まれうる家にいるユニット1体(試したが弱くなったので 0)
 UNSAFE_SPAWN = 1    # G-24 の最悪の場合に、相手の三角形からの SPAWN も数える
@@ -810,9 +812,16 @@ class Game:
         """1つずつの変更で、点数が上がらなくなるまで繰り返す。点数を返す"""
         cur = self.evaluate()
         improved = True
+        # (v5) 出発・目的地・行き先が同じユニットは入れ替えても同じ。1体で改善がなければ、
+        # 何かが変わるまで残りは飛ばす(結果は同じで、評価の回数が減る)
+        tried = set()
         while improved and time.perf_counter() < deadline:
             improved = False
+            tried.clear()
             for k, u in enumerate(self.units):
+                key = (u.from_, u.target, u.at)
+                if key in tried:
+                    continue
                 keep = u.at
                 best_at, best = keep, cur
                 for v in [u.from_] + self.adj[u.from_]:
@@ -826,6 +835,9 @@ class Game:
                 if best_at != keep:
                     cur = best
                     improved = True
+                    tried.clear()
+                else:
+                    tried.add(key)
                 if k % 8 == 7 and time.perf_counter() >= deadline:
                     break
             for k in range(len(self.spawns)):
@@ -842,6 +854,7 @@ class Game:
                 if best_at != keep:
                     cur = best
                     improved = True
+                    tried.clear()
         return cur
 
     # ---- 8. コマンドを出す ----
@@ -909,7 +922,7 @@ def main():
         except StopIteration:
             return
         start = time.perf_counter()
-        budget = 0.4 if turn == 1 else SEARCH_MS / 1000
+        budget = (0.4 if turn == 1 else SEARCH_MS / 1000) * TIME_SCALE / 100
         # 0〜7. 相手の動きを予測して(手順 0 は plan_side の中)、こちらのターンを計画する
         g = plan_side(inp, turn, False, PRED_DEPTH, start + budget)
         cmds = g.step8_commands()
