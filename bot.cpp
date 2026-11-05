@@ -1146,10 +1146,16 @@ struct Game {
     long long sweep(chrono::steady_clock::time_point deadline) {
         long long cur = evaluate();
         bool improved = true;
+        // (v5) units with the same start, target and step are interchangeable: once one of them found no
+        // better step, the others would not either (until something changes), so they are skipped
+        vector<array<int, 3>> tried;
         while (improved && chrono::steady_clock::now() < deadline) {
             improved = false;
+            tried.clear();
             for (size_t k = 0; k < units.size(); k++) {
                 Unit &u = units[k];
+                array<int, 3> key{u.from, u.target, u.at};
+                if (find(tried.begin(), tried.end(), key) != tried.end()) continue;
                 int keep = u.at;
                 int bestAt = keep;
                 long long best = cur;
@@ -1168,6 +1174,9 @@ struct Game {
                 if (bestAt != keep) {
                     cur = best;
                     improved = true;
+                    tried.clear();
+                } else {
+                    tried.push_back(key);
                 }
                 if ((k & 7) == 7 && chrono::steady_clock::now() >= deadline) break;
             }
@@ -1187,6 +1196,7 @@ struct Game {
                 if (bestAt != keep) {
                     cur = best;
                     improved = true;
+                    tried.clear();
                 }
             }
         }
