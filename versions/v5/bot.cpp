@@ -49,6 +49,12 @@ static int TIME_SCALE = 100;  // local tests: percent of every time budget (12 =
 // every depth k < d (the enemy of depth k predicts us with depth k - 1, and so on), and scores the end
 // of the turn against each prediction with weight WPk (x10, against 10 for "the enemy stays")
 static int PRED_DEPTH = 2;
+// (v5) the best prediction depth depends on how much we can compute: depth 3 is stronger with a lot of
+// search (local tests), depth 2 with the compute of CodinGame (about 1/8 of a local test).
+// DEPTH_AUTO = 1: turn 1 uses PRED_DEPTH, then the depth is 3 when the evaluations of turn 1 scaled to a
+// normal turn reach DEPTH3_EVALS, else 2
+static int DEPTH_AUTO = 1;
+static int DEPTH3_EVALS = 10000;
 static int WP0 = 30, WP1 = 30, WP2 = 30;
 static int TIME_LOG = 0;   // local tests: print the time of each turn to stderr
 static int PRED_SHARE = 30; // percent of the time budget used to predict the enemy
@@ -1337,7 +1343,7 @@ int main(int argc, char **argv) {
                                 {"DEMAND_MUL", &DEMAND_MUL}, {"ATTACK_MIN", &ATTACK_MIN}, {"MAX_STACK", &MAX_STACK}, {"W_NEAR", &W_NEAR}, {"CAP_THREAT", &CAP_THREAT},
                                 {"PRED_SHARE", &PRED_SHARE}, {"TIME_LOG", &TIME_LOG}, {"NEAR_MISSING", &NEAR_MISSING},
                                 {"W_UNSAFE", &W_UNSAFE}, {"UNSAFE_SPAWN", &UNSAFE_SPAWN},
-                                {"PRED_DEPTH", &PRED_DEPTH}, {"SAFE_DIST", &SAFE_DIST}, {"CHECK_EVAL", &CHECK_EVAL}, {"ATKR_PRED", &ATKR_PRED}, {"FAST_EVAL", &FAST_EVAL}, {"WP0", &WP0}, {"WP1", &WP1}, {"WP2", &WP2}};
+                                {"PRED_DEPTH", &PRED_DEPTH}, {"DEPTH_AUTO", &DEPTH_AUTO}, {"DEPTH3_EVALS", &DEPTH3_EVALS}, {"SAFE_DIST", &SAFE_DIST}, {"CHECK_EVAL", &CHECK_EVAL}, {"ATKR_PRED", &ATKR_PRED}, {"FAST_EVAL", &FAST_EVAL}, {"WP0", &WP0}, {"WP1", &WP1}, {"WP2", &WP2}};
     for (int i = 1; i < argc; i++) {
         string a = argv[i];
         size_t eq = a.find('=');
@@ -1350,6 +1356,7 @@ int main(int argc, char **argv) {
         cin >> id >> x >> y;
     }
     int turn = 0;
+    int depth = PRED_DEPTH;
     while (true) {
         turn++;
         Input in;
@@ -1357,7 +1364,13 @@ int main(int argc, char **argv) {
         auto start = chrono::steady_clock::now();
         long long budget = (long long)(turn == 1 ? 400 : SEARCH_MS) * 10 * TIME_SCALE;  // microseconds
         // 0-7. predict the enemy (step 0, inside planSide), then plan our turn
-        Game g = planSide(in, turn, false, PRED_DEPTH, start + chrono::microseconds(budget));
+        Game g = planSide(in, turn, false, depth, start + chrono::microseconds(budget));
+        if (turn == 1 && DEPTH_AUTO) {
+            // evaluations a normal turn would get (turn 1 has 400ms instead of SEARCH_MS)
+            long long est = g.evalCount * SEARCH_MS / 400;
+            depth = est >= DEPTH3_EVALS ? 3 : 2;
+            if (TIME_LOG) cerr << "depth " << depth << " est " << est << endl;
+        }
         vector<string> cmds = g.step8Commands();
         string out;
         for (size_t i = 0; i < cmds.size(); i++) out += (i ? ";" : "") + cmds[i];
