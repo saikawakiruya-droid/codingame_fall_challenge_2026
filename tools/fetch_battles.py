@@ -18,7 +18,7 @@ import simlib  # noqa: E402
 
 LOGS = simlib.logs_dir()
 TOKEN = open(os.path.expanduser("~/.config/codingame/token")).read().strip()
-SUBS = {41619941: "v1", 41621013: "v2", 41638633: "v3", 41639047: "v4"}
+SUBS = {41619941: "v1", 41621013: "v2", 41638633: "v3", 41639047: "v4", 41644556: "v5"}
 
 
 def get(url):
