@@ -6,6 +6,7 @@
     python tests/evaluate.py path/to/bot.cpp --name v4_try1
     python tests/evaluate.py v3 --league 1 -n 20     # リーグ・seed の数を変える
     python tests/evaluate.py v3 --extra all          # 練習相手 12 種類も足す(--extra rush,surround でも可)
+    python tests/evaluate.py v5 --league 3 --cg-compute --gold   # Gold の条件: Gold 型まね bot 3種類を足し、CodinGame 相当の計算量
     python tests/evaluate.py v3 --versions prev      # 前のバージョンは直前の1つだけ(既定 all、none で無し)
 
 標準の条件(STANDARD。変えると「同じ条件の過去の結果」と比べられなくなるので、変える時は README に書く):
@@ -52,6 +53,8 @@ def opponents(args, me):
         names += [v for v in prev if v != me.name]
     elif args.versions == "prev" and prev:
         names.append(prev[-1])
+    if args.gold:
+        names += [x for x in simlib.MIMIC_GOLD if x not in names]
     if args.extra:
         extra = simlib.SPARRING if args.extra == "all" else [x for x in args.extra.split(",") if x]
         names += [x for x in extra if x not in names]
@@ -89,6 +92,8 @@ def main():
     ap.add_argument("--seed", type=int, default=STANDARD["seed"])
     ap.add_argument("-n", type=int, default=STANDARD["n"], help="seed の数(1相手 2n 試合)")
     ap.add_argument("--versions", choices=["all", "prev", "none"], default="all")
+    ap.add_argument("--gold", action="store_true",
+                    help="Gold 型のまね bot 3種類(simlib.MIMIC_GOLD)を足す。--league 3 --cg-compute と一緒に使う")
     ap.add_argument("--extra", default="", help="練習相手を足す: all か コンマ区切りの種類")
     ap.add_argument("--only", default="", help="相手をこれだけにする(コンマ区切り。標準の条件ではない。試作の確認用)")
     ap.add_argument("--add", action="append", default=[], help="相手を足す(v1 / path.cpp / 名前=path.cpp)")
