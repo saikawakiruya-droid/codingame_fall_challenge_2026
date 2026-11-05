@@ -24,6 +24,7 @@ bot のテストは、すべてこのリポジトリのスクリプトを実行�
 | CodinGame のテストゲーム | 本物のサーバーで、ボスや他のプレイヤーと対戦する | `python tests/cg_test.py v3 --opponent boss`(下を参照) | `logs/test_<game_id>_<bot名>.log` |
 | ランキング戦のログの取得 | 提出した bot のランキング戦のログを集める(テストゲームの回数を使わない) | `python tools/fetch_battles.py`(取得する提出は中の `SUBS` で指定。スクリプトのあるチェックアウトの `logs/` に書くので、メインの作業フォルダで実行する) | `logs/battle_<版>_<game_id>.log`、`logs/battles_index.json` |
 | ログ分析 | ログ(CodinGame・シミュレーター)を再生し、序盤の取得数・SPAWN・MOVE・1体 MOVE・囲まれた数などを出す(E-21 の指標) | `python tests/log_stats.py [ログ or フォルダ] [--player top\|me\|0\|1\|名前]` | 画面。`--csv` で 1ターン1行 |
+| 盤面の特徴と勝ち負け | ログの各ターン開始時の盤面から局所的な特徴(持っている三角形、取られうる三角形、囲まれうるユニット、ATTACK されうるユニット、取れそうな三角形など)を数え、勝ち負けとの関係(AUC・ロジスティック回帰)と、脅威の当たり具合を出す(v6 の盤面評価の材料) | `python tests/board_study.py [--glob "battle_v5_*.log"] [--out <md>]`(既定: v4 の Gold のランキング戦 + v5 のランキング戦) | 画面(`--out` で Markdown)。盤面は `log_replay --dump` で `logs/board_study/dump.jsonl` |
 
 ## 標準評価(`evaluate.py`)
 
@@ -87,7 +88,8 @@ python tests/log_stats.py --glob "battle_v4_*.log" --agent 6849502 --player me -
 | `evaluate.py` | 標準評価 |
 | `round_robin.py` | 総当たり |
 | `cg_test.py` | CodinGame のテストゲーム |
-| `log_replay.cpp` | ログを再生して 1ターン1行の CSV を出す(`log_stats.py` が使う) |
+| `log_replay.cpp` | ログを再生して 1ターン1行の CSV を出す(`log_stats.py` が使う)。`--dump FILE` で各ターン開始時の盤面を JSON 行で出す(`board_study.py` が使う) |
+| `board_study.py` | 盤面の特徴と勝ち負けの関係 |
 | `log_stats.py` | ログ分析 |
 | `mimic_compare.py` | まね bot の一致率(`sparring/tests/mimic_compare.cpp` をビルドして動かす) |
 

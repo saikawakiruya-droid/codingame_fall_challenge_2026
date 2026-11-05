@@ -8,6 +8,9 @@
 //   log_replay [--league N] [--shadow "CMD" --shadow-player P] <ログ or フォルダ> ... > out.csv
 //   --league N        リーグを指定(既定: sim replay と同じくログから推定)
 //   --boards          各ターン開始時の盤面(家ごとのユニット 自分/相手、三角形の持ち主)と両者の手を標準エラーに出す
+//   --dump FILE       各ターン開始時の盤面を 1ターン1行の JSON にして FILE に書く(tests/board_study.py が使う)。
+//                     file, game, league, turn, end_turn, result(プレイヤー 0 から見た win / loss / draw)、
+//                     units([自分0, 相手1] の家ごと)、nb(家ごとの隣)、tri([a, b, c, owner, can0, can1])、score
 //   --shadow CMD      各ターン、プレイヤー P(既定: 自分の側。無ければ 0)と同じ入力を bot CMD にも渡して応答時間を測る
 //                     (bot の手は盤面に反映しない)。列 shadow_ms に入る
 //
@@ -33,6 +36,8 @@ struct Snapshot {
     std::vector<std::array<int, 2>> units;    // 家ごと
     std::vector<int> owner;                    // 三角形ごと
     std::vector<std::array<int, 3>> corners;
+    std::vector<std::array<int, 2>> canCap;   // 三角形ごと(プレイヤー 0 / 1 が取れるか)
+    std::vector<std::vector<int>> nb;          // 家ごとの隣の家(道は ADD_PATH・REMOVE_PATH で変わる)
     int score[2] = {0, 0};
 };
 
@@ -42,7 +47,9 @@ Snapshot snap(const Board& b) {
     for (auto& t : b.triangles) {
         s.owner.push_back(t->owner);
         s.corners.push_back({t->n1, t->n2, t->n3});
+        s.canCap.push_back({t->canCapture[0] ? 1 : 0, t->canCapture[1] ? 1 : 0});
     }
+    for (auto& n : b.nodes) s.nb.push_back(n.nb);
     s.score[0] = b.score[0];
     s.score[1] = b.score[1];
     return s;
@@ -171,6 +178,7 @@ int main(int argc, char** argv) {
     std::string shadowCmd;
     int shadowPlayer = -1, leagueOpt = 0;
     bool boards = false;
+    std::string dumpPath;
     std::vector<std::string> paths;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
@@ -178,6 +186,7 @@ int main(int argc, char** argv) {
         else if (a == "--shadow-player" && i + 1 < argc) shadowPlayer = std::stoi(argv[++i]);
         else if (a == "--league" && i + 1 < argc) leagueOpt = std::stoi(argv[++i]);
         else if (a == "--boards") boards = true;
+        else if (a == "--dump" && i + 1 < argc) dumpPath = argv[++i];
         else paths.push_back(a);
     }
     if (paths.empty()) {
@@ -204,6 +213,7 @@ int main(int argc, char** argv) {
            "captured,spawned,lost,killed,attacked_units,errors,"
            "new_owned,new_corner3,new_corner2,new_corner01,shadow_ms\n");
     int okFiles = 0;
+    FILE* dump = dumpPath.empty() ? nullptr : fopen(dumpPath.c_str(), "w");
     for (auto& path : files) {
         CgLog log;
         std::string error;
@@ -285,6 +295,31 @@ int main(int argc, char** argv) {
                 fprintf(stderr, "%s\n  cmd0: %s\n  cmd1: %s\n", line.c_str(), turns[t].cmd[0].c_str(),
                         turns[t].cmd[1].c_str());
             }
+        if (dump)
+            for (int t = 0; t < nt; t++) {
+                const Snapshot& s = turns[t].s;
+                std::string res = fs0 > fs1 ? "win" : fs0 < fs1 ? "loss" : "draw";
+                std::string j = "{\"file\":" + csvq(fname) + ",\"game\":" + csvq(log.gameId) + ",\"league\":" +
+                                std::to_string(g.league) + ",\"me\":" + std::to_string(me) + ",\"turn\":" +
+                                std::to_string(t + 1) + ",\"end_turn\":" + std::to_string(nt) + ",\"result\":\"" + res +
+                                "\",\"score\":[" + std::to_string(s.score[0]) + "," + std::to_string(s.score[1]) +
+                                "],\"units\":[";
+                for (size_t h = 0; h < s.units.size(); h++)
+                    j += (h ? ",[" : "[") + std::to_string(s.units[h][0]) + "," + std::to_string(s.units[h][1]) + "]";
+                j += "],\"nb\":[";
+                for (size_t h = 0; h < s.nb.size(); h++) {
+                    j += h ? ",[" : "[";
+                    for (size_t k = 0; k < s.nb[h].size(); k++) j += (k ? "," : "") + std::to_string(s.nb[h][k]);
+                    j += "]";
+                }
+                j += "],\"tri\":[";
+                for (size_t k = 0; k < s.owner.size(); k++)
+                    j += std::string(k ? ",[" : "[") + std::to_string(s.corners[k][0]) + "," + std::to_string(s.corners[k][1]) +
+                         "," + std::to_string(s.corners[k][2]) + "," + std::to_string(s.owner[k]) + "," +
+                         std::to_string(s.canCap[k][0]) + "," + std::to_string(s.canCap[k][1]) + "]";
+                j += "]}";
+                fprintf(dump, "%s\n", j.c_str());
+            }
         for (int t = 0; t < nt; t++) {
             const Snapshot& s = turns[t].s;
             const Snapshot& nx = t + 1 < nt ? turns[t + 1].s : last;
@@ -335,6 +370,7 @@ int main(int argc, char** argv) {
         }
         okFiles++;
     }
+    if (dump) fclose(dump);
     fprintf(stderr, "log_replay: %d / %d logs\n", okFiles, (int)files.size());
     return okFiles ? 0 : 1;
 }
