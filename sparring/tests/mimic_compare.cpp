@@ -9,6 +9,8 @@
 //   simulator\build\mimic_compare.exe --bot "simulator\build\mimic.exe --style mimic_spawner" <ログ or フォルダ> ...
 //   --players Shymohn,GlobeMaster17   名前で絞る(既定: 全員)
 //   --max-turn N                      ターン N までだけ数える(既定: 全部)
+//   --agent N                         自分(me)の agent_id が N のログだけ(Gold の v4 は 6849502)
+//   --result win|loss                 上位プレイヤーの側が勝った / 負けたログだけ
 //
 // 上位プレイヤーの側は、agents 行に「(me」が付いていない方。
 // 数える項目(ターンごとに比べて、プレイヤーごとに合計):
@@ -276,6 +278,18 @@ bool findTop(const std::string& path, int& idx, std::string& name) {
     return false;
 }
 
+// agents 行の「(me, agent_id N」の N(無ければ -1)。提出したリーグごとに変わる(Gold の v4 は 6849502)
+long long meAgentId(const std::string& path) {
+    std::ifstream f(std::filesystem::u8path(path));
+    std::string line;
+    while (std::getline(f, line)) {
+        if (line.rfind("frame", 0) == 0) break;
+        size_t k = line.find("(me, agent_id ");
+        if (k != std::string::npos) return std::atoll(line.c_str() + k + 14);
+    }
+    return -1;
+}
+
 // リーグの推定: ATTACK が通っていれば 2(Silver)、却下されていれば 1(Bronze)
 int detectLeague(const CgLog& log) {
     for (auto& f : log.frames)
@@ -343,6 +357,8 @@ int main(int argc, char** argv) {
     std::vector<int> splits;  // --split 5,15: ターンの区切りごとに表を分ける
     std::string topName;      // --top-name S: 名前(起動コマンド)に S を含む座席を上位として扱う
     int topSeat = -1;         // --top N: 上位プレイヤーの座席を指定(シミュレーターのログ用。名前は起動コマンド)
+    long long agentFilter = 0;  // --agent N: 自分(me)の agent_id が N のログだけ
+    std::string result;         // --result win|loss: 上位プレイヤーの側が勝った / 負けたログだけ(スコアで判定)
     std::string prefix;       // --prefix test_: ファイル名がこれで始まるログだけ(フォルダを渡したとき)
     FILE* dump = nullptr;     // --dump FILE: 持っている三角形 1つずつの行(調査用の CSV)
     std::vector<std::string> paths;
@@ -365,6 +381,10 @@ int main(int argc, char** argv) {
             sinceGame = std::stoll(argv[++i]);
         } else if (a == "--until" && i + 1 < argc) {
             untilGame = std::stoll(argv[++i]);
+        } else if (a == "--agent" && i + 1 < argc) {
+            agentFilter = std::stoll(argv[++i]);
+        } else if (a == "--result" && i + 1 < argc) {
+            result = argv[++i];
         } else if (a == "--prefix" && i + 1 < argc) {
             prefix = argv[++i];
         } else if (a == "--top" && i + 1 < argc) {
@@ -421,6 +441,7 @@ int main(int argc, char** argv) {
         int top = 0;
         std::string name;
         if (topSeat < 0 && topName.empty() && !findTop(path, top, name)) continue;
+        if (agentFilter > 0 && meAgentId(path) != agentFilter) continue;
         CgLog log;
         std::string error;
         if (!readCgLog(path, log, error)) {
@@ -439,6 +460,7 @@ int main(int argc, char** argv) {
         if (!players.empty() && !players.count(name)) continue;
         if (sinceGame > 0 && std::atoll(log.gameId.c_str()) < sinceGame) continue;
         if (untilGame > 0 && std::atoll(log.gameId.c_str()) > untilGame) continue;
+        if (!result.empty() && (log.scores[top] > log.scores[1 - top]) != (result == "win")) continue;
         int league = leagueOverride > 0 ? leagueOverride : detectLeague(log);
         if (onlyLeague > 0 && league != onlyLeague) continue;
         BotProcess proc(bot.empty() ? std::string("none") : bot, 0, 0);

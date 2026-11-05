@@ -25,6 +25,8 @@ ON_WINDOWS = os.name == "nt"
 SPARRING = ["no_spawn", "no_move", "wait", "spawn_spam", "rush", "surround", "defend", "scatter",
             "random", "attack_spam", "remove_path", "add_path"]
 MIMIC = ["mimic_spawner", "mimic_banker", "mimic_full_corner"]
+# Gold 型のまね bot(evaluate.py --gold で足す。リーグ 3・--cg-compute で使う。sparring/README.md の「Gold 上位型」)
+MIMIC_GOLD = ["mimic_gold", "mimic_gold_saver", "mimic_gold_strong"]
 SIM_SOURCES = ["src/engine.cpp", "src/process.cpp", "src/cglog.cpp", "src/main.cpp",
                "src/engine.hpp", "src/process.hpp", "src/cglog.hpp", "src/java_random.hpp"]
 

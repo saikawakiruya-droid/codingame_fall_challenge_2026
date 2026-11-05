@@ -34,6 +34,7 @@ python tests/evaluate.py path/to/bot.cpp --name v4_try1
 python tests/evaluate.py v3 --extra all        # 練習相手 12 種類も足す
 python tests/evaluate.py v3 --cg-time          # CodinGame と同じ制限時間(1000 / 50ms)
 python tests/evaluate.py v5 --cg-compute       # CodinGame 相当の計算量(自分も相手も)
+python tests/evaluate.py v5 --league 3 --cg-compute --gold   # Gold の条件: Gold 型まね bot 3種類を足す
 ```
 
 - **標準の条件**: リーグ 2(Silver: MOVE・SPAWN・ATTACK)、seed 1〜50、座席入れ替えで 1相手 100 試合。相手はまね bot 3種類・spawn_spam・`versions/` の全バージョン(自分を除く。`--versions prev` で直前だけ、`none` で無し)。制限時間は sim の既定(1ターン目 5000ms、以降 1000ms)
@@ -44,6 +45,7 @@ python tests/evaluate.py v5 --cg-compute       # CodinGame 相当の計算量(�
 - 並列: 3 相手を同時に、それぞれ「コア数 / 3」スレッドで回す(`--jobs`、`--threads`。`--threads` は sim match の `--threads` にそのまま渡す。2026-11-04 の一時期は sim の不具合を避けるため「1 スレッドの sim を seed を分けて複数」にしていたが、sim を直して戻した。結果は同じで、速さは評価 23 秒 → 18 秒、総当たり 53 秒 → 37 秒)。`--save-logs` で全試合のログを `logs/eval/<実行名>/` に残す
 
 - **CodinGame 相当の計算量(`--cg-compute`)**: CodinGame は C++ を最適化なしでコンパイルし、1ターンの評価の回数は手元の約 1/17(`#pragma GCC optimize("O3")` で約 1/8)。そこで自分と相手の bot の持ち時間を縮める(`simlib.cg_compute`: `TIME_SCALE` を読む bot(v5 以降)は 12%、pragma の無い v3・v4 は `SEARCH_MS=2`、まね bot は `--set searchMs=4`、時間を使わない bot はそのまま)。条件の名前に `_cgc` が付き、標準の条件とは別。新しい版は標準評価とこの条件の両方で測る(2026-11-06、versions/v5/README.md)
+- **Gold の条件(`--league 3 --cg-compute --gold`、2026-11-06)**: 標準の相手に、Gold 型のまね bot 3種類(`mimic_gold`・`mimic_gold_saver`・`mimic_gold_strong`、`simlib.MIMIC_GOLD`)を足す。v4 の Gold のランキング戦 249 試合をもとにし、この条件で **v4 は mimic_gold に 44%(本物の Gold で 44%)**。手元の計算量(`--cg-compute` なし)では v4 が 100% 勝ってしまい本物とかけ離れるので、Gold 型は必ず `--cg-compute` と一緒に使う。`--gold` は相手を足すだけなので、ほかの相手の結果(history.csv の相手ごとの行)は前と比べられる。条件の名前は `L3_s1n50_cgc`(合計の行は `--gold` の有無で変わる)。詳しくは [sparring/README.md](../sparring/README.md) の「Gold 上位型」
 - `--stderr`(`--save-logs` と一緒に): ログに bot の標準エラーも入れる(`TIME_LOG=1` の時間・評価の回数を見る時など)。`log_stats.py --boards` で、ログの各ターン開始時の盤面と両者の手を標準エラーに出せる
 
 ## CodinGame のテストゲーム(`cg_test.py`)
