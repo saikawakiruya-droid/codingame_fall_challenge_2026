@@ -40,6 +40,8 @@ HISTORY_FIELDS = ["date", "bot", "bot_sha", "condition", "league", "seed", "n", 
 
 
 def opponents(args, me):
+    if args.only:  # 試作の途中の確認用(標準の条件ではない)
+        return [simlib.resolve_bot(x) for x in args.only.split(",") if x]
     names = list(STANDARD["opponents"])
     vs = simlib.versions()
     if me.name in vs:
@@ -88,6 +90,7 @@ def main():
     ap.add_argument("-n", type=int, default=STANDARD["n"], help="seed の数(1相手 2n 試合)")
     ap.add_argument("--versions", choices=["all", "prev", "none"], default="all")
     ap.add_argument("--extra", default="", help="練習相手を足す: all か コンマ区切りの種類")
+    ap.add_argument("--only", default="", help="相手をこれだけにする(コンマ区切り。標準の条件ではない。試作の確認用)")
     ap.add_argument("--add", action="append", default=[], help="相手を足す(v1 / path.cpp / 名前=path.cpp)")
     ap.add_argument("--cg-time", action="store_true", help="CodinGame と同じ制限時間(1000 / 50ms)")
     ap.add_argument("--jobs", type=int, default=3, help="同時に回す相手の数")
@@ -109,7 +112,7 @@ def main():
     os.makedirs(out, exist_ok=True)
     work = simlib.logs_dir("eval", run)
     standard = (args.league, args.seed, args.n) == (STANDARD["league"], STANDARD["seed"], STANDARD["n"]) \
-        and not args.cg_time
+        and not args.cg_time and not args.only
 
     t0 = time.time()
     print(f"評価: {me.name}({os.path.relpath(me.src, simlib.REPO)})  条件 {cond}  相手 {len(opps)}")
