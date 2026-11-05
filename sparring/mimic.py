@@ -1,4 +1,4 @@
-"""まね bot(Python 版、読む用)。Bronze・Silver 上位プレイヤーの動きをまねた練習相手。提出用ではない。
+"""まね bot(Python 版、読む用)。Bronze・Silver 上位プレイヤーと、Gold で v4 に勝つ相手の動きをまねた練習相手。提出用ではない。
 
 対戦テストには C++ 版(mimic.cpp)を使う。この Python 版は同じロジック・同じ手順の番号で書いた読む用で、
 実行して C++ 版と一致するかは確かめていない。
@@ -8,6 +8,11 @@ Silver 上位型(下の TopEngine。手順 S0〜S8):
     python sparring/mimic.py --style mimic_silver           ArturBieniek・DomiKo 型: 使える三角形は全部 SPAWN、ターン15から ATTACK
     python sparring/mimic.py --style mimic_silver_noattack  Arnaud.Net 型: 同じで ATTACK しない
     python sparring/mimic.py --style mimic_silver_banker    Shymohn 型: 持っている三角形が多いと点を貯める
+
+Gold 型(同じ TopEngine に S1b ADD_PATH などを足した。リーグ3 = Gold で使う):
+    python sparring/mimic.py --style mimic_gold         ターン8から ATTACK、リードしたら ADD_PATH、予測1段
+    python sparring/mimic.py --style mimic_gold_saver   同じでターン14から SPAWN を半分に
+    python sparring/mimic.py --style mimic_gold_strong  同じで予測2段(強い版)
 
 Bronze 上位型の使い方(前の版):
     python sparring/mimic.py --style mimic_spawner       GlobeMaster17・Arnaud.Net 型: 持っている三角形をほぼ全部 SPAWN
@@ -68,8 +73,10 @@ CLOSE_OUT = 0.6
 # 手順1: 入力
 # ---------------------------------------------------------------------------
 class State:
-    def __init__(self, n, turn, mu, ou, adj, tris):
+    def __init__(self, n, turn, mu, ou, adj, tris, linkable=()):
         self.n, self.turn, self.mu, self.ou, self.adj, self.tris = n, turn, mu, ou, adj, tris
+        self.linkable = list(linkable)  # つけられる道(Gold = リーグ3 のみ)
+        self.add_used = 0  # この試合で自分が出した ADD_PATH の数(main が入れる)
         self.dist = []
         for s in range(n):
             d = [INF] * n
@@ -101,9 +108,8 @@ def read_turn(n, turn):
     for _ in range(int(input())):
         a, b, c, owner, mc, oc = map(int, input().split())
         tris.append({"c": (a, b, c), "owner": owner, "me_can": mc == 1, "op_can": oc == 1})
-    for _ in range(int(input())):
-        input()
-    return State(n, turn, mu, ou, adj, tris)
+    linkable = [tuple(map(int, input().split())) for _ in range(int(input()))]
+    return State(n, turn, mu, ou, adj, tris, linkable)
 
 
 def owner_of(st, m, o, h):
@@ -389,7 +395,7 @@ def decide(st, style):
 #     v3 は「予測なしで動く相手」を予測するので、こちらが1段深い
 #   - 行き先の安全条件(R1)は点数に入れられるが、既定は 0(入れると弱くなった。README を参照)
 # 手順の番号(C++ 版の top:: と同じ):
-#   S0 相手の動きを予測する   S1 ATTACK   S2 SPAWN する三角形   S3 守る家   S4 使った三角形の角を空ける
+#   S0 相手の動きを予測する   S1 ATTACK   S1b ADD_PATH(Gold 型)   S2 SPAWN する三角形   S3 守る家   S4 使った三角形の角を空ける
 #   S5 三角形を取りに行く   S6 余ったユニットを1体ずつ散らす   S7 局所探索   S8 コマンド
 # ===========================================================================
 import random
@@ -410,12 +416,27 @@ TOP_DEFAULTS = dict(
     w_pred0=30,           # 深さ 2 のとき、「予測なしで動く相手」の予測も足す重み(x10)
     pred_depth=2,         # 予測の深さ(0 = なし、1 = 相手は予測なし、2 = 相手も自分を予測する)
     search_ms=30, pred_share=30, max_stack=3, close_out=60,
+    # Gold 上位型(mimic_gold)で足したもの
+    add_path=0,           # 1 = ADD_PATH で自分の新しい三角形を作る(S1b)
+    add_min_units=12,     # ADD_PATH: 自分のユニットがこの数以上で
+    add_lead=0,           # ADD_PATH: 自分 - 相手のユニットがこの数以上
+    add_per_turn=1,       # ADD_PATH: 1ターンの上限
+    add_owned_pct=0,      # ADD_PATH: 全三角形のこの % 以上を持っている時だけ
+    add_max=99,           # ADD_PATH: 1試合の上限
+    spawn_late_turn=0,    # このターンから、使える三角形の spawn_late_pct % だけ SPAWN(0 = しない)
+    spawn_late_pct=100,
 )
+
+_GOLD = {"atk_turn": 8, "atk_min": 4, "atk_mixed": 0, "add_path": 1, "add_lead": 5, "add_owned_pct": 40, "add_max": 6}
 
 TOP_STYLES = {
     "mimic_silver": {},                                        # ArturBieniek・DomiKo 型
     "mimic_silver_noattack": {"atk_turn": 0},                  # Arnaud.Net 型
     "mimic_silver_banker": {"atk_turn": 0, "spawn_rule": 1},   # Shymohn 型
+    # Gold 上位型(v4 の Gold のランキング戦 249 試合から)
+    "mimic_gold": dict(_GOLD, pred_depth=1, w_pred=6),
+    "mimic_gold_saver": dict(_GOLD, pred_depth=1, w_pred=6, spawn_late_turn=14, spawn_late_pct=50),
+    "mimic_gold_strong": dict(_GOLD),
 }
 
 
@@ -447,6 +468,8 @@ class TopEngine:
         self.have = [0] * n
         self.forbidden = [False] * n
         self.moves, self.spawns, self.attacks = [], [], []
+        self.add_paths = []  # (三角形, 角, つなぐ家)
+        self.linkable, self.add_used = st.linkable, st.add_used
         self.used = [False] * len(self.tris)
         self.op_pred = None
         self.op_pred0 = None
@@ -523,6 +546,54 @@ class TopEngine:
                 self.free[c] -= 1
             self.attacks.append((bt, bh))
 
+    # ---- S1b ADD_PATH(Gold 上位型) ----
+    def s1b_add_paths(self):
+        """自分のユニットが add_min_units 以上・相手より add_lead 以上多く、全三角形の add_owned_pct % 以上を持つ時、
+        自分の三角形(3つの角に動かないユニット)の角 a から linkable の家 b へ道をつける。
+        a と b の両方の隣の家 w ごとに新しい三角形 (a, b, w) ができる。w と b に自分のユニットがいるものを優先"""
+        P = self.P
+        if not P["add_path"] or not self.linkable:
+            return
+        if self.my_units < P["add_min_units"] or self.my_units - self.op_units < P["add_lead"]:
+            return
+        if self.add_used >= P["add_max"]:
+            return
+        mine = sum(1 for t in self.tris if t["owner"] == 0)
+        if mine * 100 < P["add_owned_pct"] * len(self.tris):
+            return
+        touched = [False] * self.n  # 同じターンに同じ家どうしの道を2本つけない
+        while len(self.add_paths) < P["add_per_turn"]:
+            bt, ba, bb, bv = -1, -1, -1, 0
+            for i, t in enumerate(self.tris):
+                if t["owner"] != 0 or self.used[i] or any(self.free[c] < 1 for c in t["c"]):
+                    continue
+                for a in t["c"]:
+                    if touched[a]:
+                        continue
+                    for link in self.linkable:
+                        if a not in link:
+                            continue
+                        b = link[1] if link[0] == a else link[0]
+                        if touched[b] or b in self.adj[a]:
+                            continue
+                        val = 0
+                        for w in self.adj[a]:
+                            if w not in self.adj[b]:
+                                continue
+                            # 新しい三角形 (a, b, w): 自分のユニットがいる角が多いほど取りやすい
+                            occ = 1 + (self.mu[b] > 0) + (self.mu[w] > 0)
+                            opc = (self.ou[b] > 0) + (self.ou[w] > 0)
+                            val += 2 + 2 * occ - 2 * opc
+                        if val > bv:
+                            bt, ba, bb, bv = i, a, b, val
+            if bt == -1:
+                break
+            self.used[bt] = True
+            touched[ba] = touched[bb] = True
+            for c in self.tris[bt]["c"]:
+                self.free[c] -= 1
+            self.add_paths.append((bt, ba, bb))
+
     # ---- S2 SPAWN ----
     def s2_spawns(self):
         P = self.P
@@ -540,6 +611,11 @@ class TopEngine:
                 cand = [i for _, i in by_dist[:(k + 1) // 2]]
             else:
                 cand = [i for i in cand if sum(1 for c in self.tris[i]["c"] if self.owner(c) == 1) >= 2]
+        if P["spawn_late_turn"] > 0 and self.turn >= P["spawn_late_turn"] and P["spawn_late_pct"] < 100 and cand:
+            # 相手に近い三角形から、spawn_late_pct % を切り上げた数だけ使う。残りは持っておく
+            by_dist = sorted((min(self.opd[c] for c in self.tris[i]["c"]), i) for i in cand)
+            keep = (len(cand) * P["spawn_late_pct"] + 99) // 100
+            cand = [i for _, i in by_dist[:keep]]
         for i in cand:
             self.spawns.append(i)
             self.used[i] = True
@@ -765,6 +841,9 @@ class TopEngine:
             for c in self.tris[i]["c"]:
                 spent[c] += 1
             self.attacked[h] = True
+        for i, _, _ in self.add_paths:
+            for c in self.tris[i]["c"]:
+                spent[c] += 1
         left = [self.mu[h] - spent[h] for h in range(self.n)]
         self.units = []  # [出発, 目的地, このターンの1歩]
         for a, b in self.moves:
@@ -942,6 +1021,9 @@ class TopEngine:
         out += [f"MOVE {a} {b} {k}" for (a, b), k in moves.items()]
         for i, h in self.attacks:
             out.append("ATTACK " + " ".join(str(x) for x in self.tris[i]["c"]) + f" {h}")
+        for i, a, b in self.add_paths:
+            others = [c for c in self.tris[i]["c"] if c != a]
+            out.append(f"ADD_PATH {a} {others[0]} {others[1]} {b}")
         for k, i in enumerate(self.spawns):
             c, a = self.tris[i]["c"], self.spawn_at[k]
             out.append(f"SPAWN {c[a]} {c[(a + 1) % 3]} {c[(a + 2) % 3]}")
@@ -960,6 +1042,7 @@ def top_plan_side(st, P, swap, depth, start, budget_ms):
         enemy_end = top_plan_side(st, P, not swap, depth - 1, start, sub).end_positions()
     g = TopEngine(P, st, swap)
     g.s1_attacks()
+    g.s1b_add_paths()
     g.s2_spawns()
     g.s3_guards()
     g.s4_recycle()
@@ -1006,17 +1089,20 @@ def main():
     for _ in range(n):
         input()
     turn = 0
+    add_used = 0  # Gold 上位型: この試合で出した ADD_PATH の数
     while True:
         turn += 1
         try:
             st = read_turn(n, turn)
         except EOFError:
             return
+        st.add_used = add_used
         try:
             out = top_decide(st, params) if params is not None else decide(st, style)
         except Exception as e:  # 落ちるより動き続ける方を優先
             print(f"turn {turn}: strategy error: {e}", file=sys.stderr)
             out = "WAIT"
+        add_used += out.count("ADD_PATH")
         print(out, flush=True)
 
 
