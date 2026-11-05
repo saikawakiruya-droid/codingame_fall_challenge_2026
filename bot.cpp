@@ -14,6 +14,9 @@
 //   7. local search on each unit's step of this turn (and each SPAWN corner): score the end of the
 //      turn with the referee's rules, against enemy units that stay and against the predicted moves
 //   8. commands
+// (v5) CodinGame compiles C++ without optimization flags: this pragma makes the bot about 2.2x faster there
+// (measured with TIME_LOG in a test game: 800 -> 1,800 evaluations in a 30ms turn)
+#pragma GCC optimize("O3")
 #include <bits/stdc++.h>
 using namespace std;
 
@@ -135,22 +138,30 @@ struct Game {
                 swap_(t.meCan, t.opCan);
             }
 
-        // all-pairs BFS distances
-        dist.assign(n, vector<int>(n, INF));
-        for (int s = 0; s < n; s++) {
-            auto &d = dist[s];
-            d[s] = 0;
-            deque<int> q{s};
-            while (!q.empty()) {
-                int u = q.front();
-                q.pop_front();
-                for (int v : adj[u])
-                    if (d[v] == INF) {
-                        d[v] = d[u] + 1;
-                        q.push_back(v);
-                    }
+        // all-pairs BFS distances (v5: computed once per turn and shared by every plan of the turn)
+        static vector<vector<int>> distCache;
+        static const Input *distOf = nullptr;
+        static int distTurn = -1;
+        if (distOf != &in || distTurn != turn) {
+            distCache.assign(n, vector<int>(n, INF));
+            for (int s = 0; s < n; s++) {
+                auto &d = distCache[s];
+                d[s] = 0;
+                deque<int> q{s};
+                while (!q.empty()) {
+                    int u = q.front();
+                    q.pop_front();
+                    for (int v : adj[u])
+                        if (d[v] == INF) {
+                            d[v] = d[u] + 1;
+                            q.push_back(v);
+                        }
+                }
             }
+            distOf = &in;
+            distTurn = turn;
         }
+        dist = distCache;
 
         trisOf.assign(n, {});
         for (int i = 0; i < (int)tris.size(); i++)
