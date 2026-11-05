@@ -65,10 +65,11 @@ python tests/log_stats.py                                     # logs/ 全部。�
 python tests/log_stats.py --glob "test_*_v2.log" --player me  # 自分の側
 python tests/log_stats.py logs/eval/<実行名>/mimic_spawner --player A   # sim match のログ(A / B)
 python tests/log_stats.py <ログ> --player me --shadow current # 同じ盤面で bot の応答時間を測る
+python tests/log_stats.py --glob "battle_v4_*.log" --agent 6849502 --player me --result loss   # Gold の v4 が負けた試合だけ
 ```
 
 - ログを `log_replay.cpp`(シミュレーターのエンジンを `#include`)で最初から再生し、各ターン開始時の盤面と両者の手、summary の事件(captured / surrounded / spawned / attacked / エラー)を 1ターン 1プレイヤー 1行にして集計する
-- 出す数字: 勝率、取得の累計(ターン 3/5/8/10)、SPAWN(ターン10まで / 全体)、MOVE の数(ターン 1/4/8/12)、1体 MOVE の割合、ユニット数(ターン 6/12)、持っている三角形(ターン 12)、取得時に角にいる自分のユニットの数(3 / 2 / 0-1 の割合)、家 / ユニット(散らばり)、失った / 倒したユニット、ATTACK、エラー、ターン数、`--shadow` の応答時間
+- 出す数字: 勝率、取得の累計(ターン 3/5/8/10)、SPAWN(ターン10まで / 全体)、MOVE の数(ターン 1/4/8/12)、1体 MOVE の割合、ユニット数(ターン 6/12)、持っている三角形(ターン 12)、取得時に角にいる自分のユニットの数(3 / 2 / 0-1 の割合)、家 / ユニット(散らばり)、失った / 倒したユニット、ATTACK(回数と倒した体数)、ADD_PATH、REMOVE_PATH、エラー(summary の「$N: ...」行。却下・時間切れ・終了の理由を含む)、ターン数、`--shadow` の応答時間。表の後に、コマンドを1回以上使った試合の数と、勝ち・負け別の終わり方・終わったターンも出す。`--agent`(自分の agent_id で絞る。提出したリーグごとに変わる)、`--result win|loss`(勝ち・負けの試合だけ)
 - E-21 の v2 の数字(取得 1.4 / 2.3 / 4.6 / 5.7)と同じ値が出ることを確かめた
 - 旧版の `sparring/tests/mimic_stats.py` は、これを呼ぶだけ
 

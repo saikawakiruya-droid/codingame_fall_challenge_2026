@@ -127,7 +127,7 @@ int detectLeague(const CgLog& log) {  // simulator/src/main.cpp と同じ
 }
 
 struct CmdStats {
-    int moves = 0, moveUnits = 0, move1 = 0, spawns = 0, attacks = 0, paths = 0, other = 0;
+    int moves = 0, moveUnits = 0, move1 = 0, spawns = 0, attacks = 0, paths = 0, adds = 0, removes = 0, other = 0;
 };
 
 CmdStats parseCmds(const std::string& line) {
@@ -148,7 +148,8 @@ CmdStats parseCmds(const std::string& line) {
             }
         } else if (op == "SPAWN") c.spawns++;
         else if (op == "ATTACK") c.attacks++;
-        else if (op == "ADD_PATH" || op == "REMOVE_PATH") c.paths++;
+        else if (op == "ADD_PATH") { c.paths++; c.adds++; }
+        else if (op == "REMOVE_PATH") { c.paths++; c.removes++; }
         else if (op != "WAIT" && op != "MSG") c.other++;
     }
     return c;
@@ -196,7 +197,7 @@ int main(int argc, char** argv) {
     }
     printf("file,game,league,player,name,me,opp_name,final_score,final_opp_score,result,end_turn,turn,"
            "units,opp_units,houses,max_stack,owned,opp_owned,triangles,score,"
-           "moves,move_units,move1,spawns,attacks,paths,other_cmds,"
+           "moves,move_units,move1,spawns,attacks,paths,add_paths,remove_paths,other_cmds,"
            "captured,spawned,lost,killed,attacked_units,errors,"
            "new_owned,new_corner3,new_corner2,new_corner01,shadow_ms\n");
     int okFiles = 0;
@@ -301,8 +302,8 @@ int main(int argc, char** argv) {
                        p, csvq(name).c_str(), me == p ? 1 : 0, csvq(oname).c_str(), fsP, fsQ, result, endTurn, t + 1);
                 printf("%d,%d,%d,%d,%d,%d,%d,%d,", units, opp, houses, maxStack, owned, oppOwned, (int)s.owner.size(),
                        s.score[p]);
-                printf("%d,%d,%d,%d,%d,%d,%d,", cs.moves, cs.moveUnits, cs.move1, cs.spawns, cs.attacks, cs.paths,
-                       cs.other);
+                printf("%d,%d,%d,%d,%d,%d,%d,%d,%d,", cs.moves, cs.moveUnits, cs.move1, cs.spawns, cs.attacks, cs.paths,
+                       cs.adds, cs.removes, cs.other);
                 printf("%d,%d,%d,%d,%d,%d,", e[0] + e0[0], e[1] + e0[1], e[2] + e0[2], e[3] + e0[3], e[4] + e0[4],
                        e[5] + e0[5]);
                 printf("%d,%d,%d,%d,", newOwned, c3, c2, c01);
