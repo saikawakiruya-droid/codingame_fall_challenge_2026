@@ -17,7 +17,8 @@
 // (v7) v5 with board terms of v6 added to the score of step 7 (on the board where the enemy stays): units the
 // enemy can really surround this turn (W_SUR, Hall's condition), triangles whose 3 corners the enemy can all
 // outnumber (W_TRISK), and the free stack size next to an enemy triangle that can ATTACK (ATKR_FREE). The new
-// weights are in tenths of a point: a threat costs about (how often it really happens) x (what it costs)
+// weights are in tenths of a point: a threat costs about (how often it really happens) x (what it costs).
+// Adopted (local sweeps, tests/sweep.py): W_SUR 10 (1 point) in place of v5's W_RISK (now 0), W_ATKR 3 -> 1
 // (v5) CodinGame compiles C++ without optimization flags: this pragma makes the bot about 2.2x faster there
 // (measured with TIME_LOG in a test game: 800 -> 1,800 evaluations in a 30ms turn)
 #pragma GCC optimize("O3")
@@ -32,7 +33,11 @@ static int RISKY_COST = 8;     // same, for a triangle in danger (it may be take
 static int UNIT_GAIN_DIV = 3;  // one unit earns about (remaining turns) / 3 points
 static int DEMAND_MUL = 3;     // "enough units" = 3 * (capturable triangles + enemy units)
 static const bool USE_ATTACK = true; // Silver (level 2) allows ATTACK
-static int ATTACK_MIN = 4;     // attack a house with at least this many enemy units
+static int ATTACK_MIN = 4;     // attack a house worth at least this much (v5: enemy units on it)
+// (v7, C-10) more value of an ATTACK than the enemy units it kills (0 = off):
+static int ATK_THREAT = 0;  // (tested 1 and 2: worse) + this when the enemy stack outnumbers our units on a corner (next to it) of a triangle we hold
+static int ATK_DISARM = 0;  // (tested 1: no clear gain) + this x (our units above ATKR_FREE next to it) when the stack is on a corner of an enemy
+                            // triangle that could ATTACK our stacks next turn (killing it stops that ATTACK)
 static int MAX_STACK = 3;      // leftover units: at most this many going to the same house
 // weights of the end-of-turn score (step 7). Not const: a local test can override them, e.g. "W_RISK=0"
 static int W_TRI = 10;    // a triangle we hold (minus one the enemy takes)
@@ -41,8 +46,10 @@ static int W_HOUSE = 1;   // a house we own
 static int W_KILL = 5;    // an enemy unit surrounded
 static int W_LOSS = 8;    // one of our units surrounded
 static int RISK_MODE = 0;  // 0: one enemy group per neighbor, 1: all enemy units around (tested, not better)
-static int W_RISK = 2;    // one of our units the enemy could surround with its moves of this turn
-static int W_ATKR = 3;    // one unit above 2 in a house an enemy triangle could ATTACK next turn
+static int W_RISK = 0;    // one of our units the enemy could surround with its moves of this turn
+                          // (v5: 2. v7: 0, replaced by W_SUR, the exact test of the same threat)
+static int W_ATKR = 1;    // one unit above ATKR_FREE in a house an enemy triangle could ATTACK next turn
+                          // (v5: 3. v7: 1; in Gold ranked battles 11-14% of such units were really attacked)
 static int W_NEAR = 1;    // a triangle we could take next turn (each corner ours or next to our unit)
 static int NEAR_MISSING = 2;  // W_NEAR counts triangles with at most this many corners not ours yet
 static int CAP_THREAT = 1;  // 1: units sent to a corner also match the enemy units next to it
@@ -67,9 +74,10 @@ static int UNSAFE_SPAWN = 1; // G-24: the worst case counts the SPAWNs of enemy 
 static int ATKR_PRED = 1;    // (B-6) also count W_ATKR on the predicted boards: our stacks next to an enemy triangle
                              // whose 3 corners hold predicted enemy units (it can ATTACK them next turn)
 // (v7) board terms of v6, scored on the board where the enemy stays. W_SUR and W_TRISK are in TENTHS of a point
-static int W_SUR = 0;      // one of our units on a house the enemy can really surround this turn (surroundable)
+static int W_SUR = 10;     // one of our units on a house the enemy can really surround this turn (surroundable)
 static int SUR_SPAWN = 1;  // the enemy SPAWNs count in W_SUR / W_TRISK (one unit per enemy triangle, on one corner)
-static int W_TRISK = 0;    // a triangle we hold whose 3 corners the enemy can all outnumber this turn (opReach)
+static int W_TRISK = 0;    // a triangle we hold whose 3 corners the enemy can all outnumber this turn (opReach;
+                          // tested 5 and 20, not better: 0)
 static int ATKR_FREE = 2;  // W_ATKR counts the units above this many on a house an enemy triangle can ATTACK
 static int CHECK_EVAL = 0;   // local tests: also compute the plain evaluate and report a different score
 static int FAST_EVAL = 1;    // local tests: 0 uses only the plain evaluate (to compare the speed)
@@ -278,6 +286,41 @@ struct Game {
             if (h != c) moves.push_back({h, c});
     }
 
+    // (v7, C-10) what killing the enemy units on house h is worth: the units, plus (ATK_THREAT) when they
+    // outnumber our units on a corner of one of our triangles next to h (they can take it this turn), plus
+    // (ATK_DISARM) when h is a corner of an enemy triangle with enemy units on its 3 corners, by our units
+    // above ATKR_FREE on the houses that triangle could ATTACK next turn
+    int attackValue(int h) {
+        int val = ou[h];
+        if (ATK_THREAT > 0) {
+            bool thr = false;
+            for (int v : adj[h]) {
+                if (ou[h] <= mu[v]) continue;
+                for (int i : trisOf[v])
+                    if (tris[i].owner == 0) thr = true;
+            }
+            if (thr) val += ATK_THREAT;
+        }
+        if (ATK_DISARM > 0) {
+            int best = 0;
+            for (int i : trisOf[h]) {
+                const Tri &t = tris[i];
+                if (t.owner != 1 || ou[t.c[0]] < 1 || ou[t.c[1]] < 1 || ou[t.c[2]] < 1) continue;
+                vector<bool> seen(n, false);
+                int ex = 0;
+                for (int c : t.c)
+                    for (int v : adj[c])
+                        if (!seen[v]) {
+                            seen[v] = true;
+                            if (mu[v] > ATKR_FREE) ex += mu[v] - ATKR_FREE;
+                        }
+                best = max(best, ex);
+            }
+            val += ATK_DISARM * best;
+        }
+        return val;
+    }
+
     // ---- 1. choose ATTACKs ----
     // an owned triangle with an unmoved unit on each corner kills every enemy unit on a house
     // next to one of its corners; worth it when the house holds ATTACK_MIN enemy units or more
@@ -291,16 +334,18 @@ struct Game {
                 if (t.owner != 0 || usedTri[i]) continue;
                 if (freeU[t.c[0]] < 1 || freeU[t.c[1]] < 1 || freeU[t.c[2]] < 1) continue;
                 for (int h = 0; h < n; h++) {
-                    if (hit[h] || ou[h] < ATTACK_MIN) continue;
+                    if (hit[h] || ou[h] == 0) continue;
+                    int val = attackValue(h);
+                    if (val < ATTACK_MIN) continue;
                     bool near = false;
                     for (int c : t.c)
                         for (int v : adj[c])
                             if (v == h) near = true;
                     if (!near) continue;
-                    if (ou[h] > bv) {
+                    if (val > bv) {
                         bt = i;
                         bh = h;
-                        bv = ou[h];
+                        bv = val;
                     }
                 }
             }
@@ -1441,7 +1486,7 @@ int main(int argc, char **argv) {
                                 {"PRED_SHARE", &PRED_SHARE}, {"TIME_LOG", &TIME_LOG}, {"NEAR_MISSING", &NEAR_MISSING},
                                 {"W_UNSAFE", &W_UNSAFE}, {"UNSAFE_SPAWN", &UNSAFE_SPAWN},
                                 {"PRED_DEPTH", &PRED_DEPTH}, {"DEPTH_AUTO", &DEPTH_AUTO}, {"DEPTH3_EVALS", &DEPTH3_EVALS}, {"SAFE_DIST", &SAFE_DIST}, {"CHECK_EVAL", &CHECK_EVAL}, {"ATKR_PRED", &ATKR_PRED}, {"FAST_EVAL", &FAST_EVAL}, {"WP0", &WP0}, {"WP1", &WP1}, {"WP2", &WP2},
-                                {"W_SUR", &W_SUR}, {"SUR_SPAWN", &SUR_SPAWN}, {"W_TRISK", &W_TRISK}, {"ATKR_FREE", &ATKR_FREE}};
+                                {"ATK_THREAT", &ATK_THREAT}, {"ATK_DISARM", &ATK_DISARM}, {"W_SUR", &W_SUR}, {"SUR_SPAWN", &SUR_SPAWN}, {"W_TRISK", &W_TRISK}, {"ATKR_FREE", &ATKR_FREE}};
     for (int i = 1; i < argc; i++) {
         string a = argv[i];
         size_t eq = a.find('=');

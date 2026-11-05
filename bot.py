@@ -5,7 +5,9 @@ v7: v5 に、v6 の盤面の項を補いとして足した(相手が動かない
   - W_TRISK: 持っている三角形で、3つの角すべてを相手がこのターンに上回れるもの
   - ATKR_FREE: W_ATKR で数えるのは、相手が ATTACK できる家でこの数を超える分
   新しい重み(W_SUR・W_TRISK)は 0.1 点単位。脅威は「実際に起きる割合 × 起きた時の損」くらいの重みにする
-  (Gold のランキング戦では、囲まれうるユニットが実際に囲まれたのは 4〜7%)
+  (Gold のランキング戦では、囲まれうるユニットが実際に囲まれたのは 4〜7%、ATTACK されうるユニットは 11〜14%)
+  採用した重み(手元の比べ方 tests/sweep.py で決めた): W_SUR 10(1 点)を v5 の W_RISK の代わりに(W_RISK は 0)、
+  W_ATKR 3 → 1。W_TRISK・ATKR_FREE・C-10 の ATTACK の値(ATK_THREAT・ATK_DISARM)は試したが既定のまま
 
 以下は v5 の説明。
 
@@ -48,7 +50,11 @@ RISKY_COST = 8      # 同じく、危ない三角形(取り直す前に取られ
 UNIT_GAIN_DIV = 3   # ユニット1体は (残りターン) / 3 点くらい稼ぐ
 DEMAND_MUL = 3      # 「ユニットは足りている」= 3 × (取れる三角形の数 + 相手のユニット数)
 USE_ATTACK = True   # Silver(レベル2)では ATTACK が使える
-ATTACK_MIN = 4      # 相手のユニットがこの数以上いる家を ATTACK する
+ATTACK_MIN = 4      # ATTACK の値(v5 は相手のユニットの数)がこの数以上の家を ATTACK する
+# (v7、C-10)ATTACK の値に、倒す相手のユニットの数より多く足す分(0 = 使わない)
+ATK_THREAT = 0      # (1・2 を試して悪化)相手の固まりが、隣の「自分の三角形の角」の自分のユニットより多い時に足す
+ATK_DISARM = 0      # (1 を試してはっきりした差なし)相手の固まりが、3つの角に相手のいる相手の三角形の角にいる時、
+                    # その三角形が次のターンに ATTACK できる家の、自分のユニットの ATKR_FREE 体を超える分 × これを足す
 MAX_STACK = 3       # 余ったユニット: 1つの家に向かうのはこの数まで
 # 手順 7 の採点の重み(C++ 版はローカルのテストで引数から変えられる)
 W_TRI = 10          # 持っている三角形1つ(相手に取られた三角形1つは −)
@@ -57,8 +63,9 @@ W_HOUSE = 1         # 自分のものの家1軒
 W_KILL = 5          # 囲んで倒す相手のユニット1体
 W_LOSS = 8          # 囲まれて失う自分のユニット1体
 RISK_MODE = 0       # 0: 隣の家ごとに相手の1集団で数える / 1: 周りの相手すべて(試したが良くならなかった)
-W_RISK = 2          # このターンの相手の動きで囲まれうるユニット1体
-W_ATKR = 3          # 相手が次のターンに ATTACK できる家に3体以上置いた時、2体を超える1体ごと
+W_RISK = 0          # このターンの相手の動きで囲まれうるユニット1体(v5 は 2。v7 は 0 にして、同じ脅威を正確に数える W_SUR に置き換えた)
+W_ATKR = 1          # 相手が次のターンに ATTACK できる家で、ATKR_FREE 体を超える1体ごと(v5 は 3。v7 は 1: Gold のランキング戦で、
+                    # ATTACK されうるユニットのうち実際に ATTACK されたのは 11〜14%)
 W_NEAR = 1          # 次のターンに取れそうな三角形1つ(どの角も自分のものか、隣に自分のユニット)
 NEAR_MISSING = 2    # W_NEAR で数えるのは、まだ自分のものでない角がこの数以下の三角形だけ
 CAP_THREAT = 1      # 1: 角に送る数を、隣にいる相手の数にも合わせる
@@ -81,9 +88,9 @@ DEPTH3_EVALS = 10000
 # (B-6)予測した盤面でも W_ATKR を数える: 3つの角に予測した相手のユニットがいる相手の三角形の隣の固まり
 ATKR_PRED = 1
 # (v7)v6 の盤面の項。相手が動かない場合の盤面だけで数える。W_SUR・W_TRISK は 0.1 点単位
-W_SUR = 0           # 相手がこのターンに実際に囲める家にいる自分のユニット1体(surroundable)
+W_SUR = 10          # 相手がこのターンに実際に囲める家にいる自分のユニット1体(surroundable。10 = 1 点)
 SUR_SPAWN = 1       # W_SUR・W_TRISK で、相手の三角形からの SPAWN も数える(三角形1つにつき角のどれか1つに1体)
-W_TRISK = 0         # 持っている三角形で、3つの角すべてを相手がこのターンに上回れるもの1つ(op_reach)
+W_TRISK = 0         # 持っている三角形で、3つの角すべてを相手がこのターンに上回れるもの1つ(op_reach。5・20 を試して良くならず 0)
 ATKR_FREE = 2       # W_ATKR で数えるのは、相手が ATTACK できる家で、この数を超える1体ごと
 
 
@@ -258,6 +265,27 @@ class Game:
             if h != c:
                 self.moves.append((h, c))
 
+    def attack_value(self, h):
+        """(v7、C-10)家 h の相手のユニットを ATTACK で倒す値: 倒す数 + (ATK_THREAT)h の相手が、隣の家の
+        「自分の三角形の角」にいる自分のユニットより多い時(このターンに角を取られうる)+ (ATK_DISARM)h が、
+        3つの角に相手のユニットがいる相手の三角形の角の時、その三角形が次のターンに ATTACK できる家の、
+        自分のユニットの ATKR_FREE 体を超える分"""
+        val = self.ou[h]
+        if ATK_THREAT > 0:
+            if any(self.ou[h] > self.mu[v] and any(self.tris[i].owner == 0 for i in self.tris_of[v])
+                   for v in self.adj[h]):
+                val += ATK_THREAT
+        if ATK_DISARM > 0:
+            best = 0
+            for i in self.tris_of[h]:
+                t = self.tris[i]
+                if t.owner != 1 or any(self.ou[c] < 1 for c in t.c):
+                    continue
+                around = {v for c in t.c for v in self.adj[c]}
+                best = max(best, sum(self.mu[v] - ATKR_FREE for v in around if self.mu[v] > ATKR_FREE))
+            val += ATK_DISARM * best
+        return val
+
     # ---- 1. ATTACK を決める ----
     def step1_attacks(self):
         """自分の三角形の3つの角に、動かさないユニットが1体ずつあれば、角の隣の家の相手を全滅させられる。
@@ -273,12 +301,15 @@ class Game:
                 if any(self.free[c] < 1 for c in t.c):
                     continue
                 for h in range(self.n):
-                    if hit[h] or self.ou[h] < ATTACK_MIN:
+                    if hit[h] or self.ou[h] == 0:
+                        continue
+                    val = self.attack_value(h)
+                    if val < ATTACK_MIN:
                         continue
                     if not any(h in self.adj[c] for c in t.c):
                         continue
-                    if self.ou[h] > bv:
-                        bt, bh, bv = i, h, self.ou[h]
+                    if val > bv:
+                        bt, bh, bv = i, h, val
             if bt == -1:
                 break
             self.used_tri[bt] = True
