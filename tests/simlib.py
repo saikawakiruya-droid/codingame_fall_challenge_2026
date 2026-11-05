@@ -251,12 +251,32 @@ def resolve_bot(spec, name=None):
     sys.exit(f"bot の指定が分からない: {spec}(v1 / current / mimic_spawner / spawn_spam / path/to/bot.cpp)")
 
 
+def cg_compute(bot):
+    """CodinGame 相当の計算量にした Bot を返す(evaluate.py --cg-compute)。
+    CodinGame は C++ を最適化なしでコンパイルするので、1ターンの計算は手元(-O2)の約 1/17、
+    `#pragma GCC optimize("O3")` のある bot で約 1/8(2026-11-05、v5 の TIME_LOG で測った。versions/v5/README.md)。
+    - TIME_SCALE を読む bot(v5 以降): TIME_SCALE=12(pragma なしなら 6)。1ターン目の持ち時間も縮む
+    - SEARCH_MS だけ読む bot(v3・v4。pragma なし): SEARCH_MS=2(1ターン目の 400ms は変えられない)
+    - まね bot: --set searchMs=4(1ターン目は 400ms のまま)
+    - 練習相手(sparring)と v1・v2: 時間を使わないので、そのまま"""
+    src = open(bot.src, encoding="utf-8", errors="replace").read()
+    if bot.src.endswith("mimic.cpp"):
+        extra = "--set searchMs=4"
+    elif '"TIME_SCALE"' in src:
+        extra = "TIME_SCALE=" + ("12" if "#pragma GCC optimize" in src else "6")
+    elif '"SEARCH_MS"' in src:
+        extra = "SEARCH_MS=" + ("4" if "#pragma GCC optimize" in src else "2")
+    else:
+        return bot
+    return Bot(bot.name, bot.src, (bot.args + " " + extra).strip())
+
+
 # ---------------------------------------------------------------- sim match
 
 CSV_FIELDS = ["seed", "a_seat", "score_a", "score_b", "winner", "end", "loser", "turns", "frames", "max_ms_a", "max_ms_b"]
 
 
-def run_match(sim, a_cmd, b_cmd, n, seed, league, csv_path, threads=4, log_dir=None, timeouts=None):
+def run_match(sim, a_cmd, b_cmd, n, seed, league, csv_path, threads=4, log_dir=None, timeouts=None, with_stderr=False):
     """sim match を WSL で回し、csv_path(Windows / Linux のパス)に 1試合1行の CSV を書いて、その行を返す。
     timeouts: None(sim の既定 5000/1000ms)、'cg'(CodinGame と同じ 1000/50ms)、(first, turn)。
 
@@ -270,6 +290,8 @@ def run_match(sim, a_cmd, b_cmd, n, seed, league, csv_path, threads=4, log_dir=N
             "--threads", str(max(1, threads)), "--csv", to_wsl(tmp), "--quiet"]
     if log_dir:
         args += ["--log-dir", to_wsl(log_dir)]
+        if with_stderr:
+            args += ["--stderr"]
     if timeouts == "cg":
         args += ["--cg-time"]
     elif timeouts:

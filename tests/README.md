@@ -33,6 +33,7 @@ python tests/evaluate.py current               # 作業中の bot.cpp
 python tests/evaluate.py path/to/bot.cpp --name v4_try1
 python tests/evaluate.py v3 --extra all        # 練習相手 12 種類も足す
 python tests/evaluate.py v3 --cg-time          # CodinGame と同じ制限時間(1000 / 50ms)
+python tests/evaluate.py v5 --cg-compute       # CodinGame 相当の計算量(自分も相手も)
 ```
 
 - **標準の条件**: リーグ 2(Silver: MOVE・SPAWN・ATTACK)、seed 1〜50、座席入れ替えで 1相手 100 試合。相手はまね bot 3種類・spawn_spam・`versions/` の全バージョン(自分を除く。`--versions prev` で直前だけ、`none` で無し)。制限時間は sim の既定(1ターン目 5000ms、以降 1000ms)
@@ -41,6 +42,9 @@ python tests/evaluate.py v3 --cg-time          # CodinGame と同じ制限時間
 - 試作の途中の確認: `--only mimic_silver,mimic_silver_banker` で相手をそれだけにする(標準の条件とは見なさない)。`--out` で結果の置き場所を変えられる(例: メインの作業フォルダの `logs/v4_dev`)。bot に引数を付けて重みを変える時は `"名前=path/to/bot.cpp W_UNSAFE=8"` のように書く(`v3 W_PRED=0` も可)
 - 保存: `reports/eval/<bot>_L2_s1n50_<日時>.md` と `.csv`(1試合1行)。`history.csv` に相手ごとの1行を足し、レポートの最後に「同じ条件の過去の結果」を並べる
 - 並列: 3 相手を同時に、それぞれ「コア数 / 3」スレッドで回す(`--jobs`、`--threads`。`--threads` は sim match の `--threads` にそのまま渡す。2026-11-04 の一時期は sim の不具合を避けるため「1 スレッドの sim を seed を分けて複数」にしていたが、sim を直して戻した。結果は同じで、速さは評価 23 秒 → 18 秒、総当たり 53 秒 → 37 秒)。`--save-logs` で全試合のログを `logs/eval/<実行名>/` に残す
+
+- **CodinGame 相当の計算量(`--cg-compute`)**: CodinGame は C++ を最適化なしでコンパイルし、1ターンの評価の回数は手元の約 1/17(`#pragma GCC optimize("O3")` で約 1/8)。そこで自分と相手の bot の持ち時間を縮める(`simlib.cg_compute`: `TIME_SCALE` を読む bot(v5 以降)は 12%、pragma の無い v3・v4 は `SEARCH_MS=2`、まね bot は `--set searchMs=4`、時間を使わない bot はそのまま)。条件の名前に `_cgc` が付き、標準の条件とは別。新しい版は標準評価とこの条件の両方で測る(2026-11-06、versions/v5/README.md)
+- `--stderr`(`--save-logs` と一緒に): ログに bot の標準エラーも入れる(`TIME_LOG=1` の時間・評価の回数を見る時など)。`log_stats.py --boards` で、ログの各ターン開始時の盤面と両者の手を標準エラーに出せる
 
 ## CodinGame のテストゲーム(`cg_test.py`)
 

@@ -1,4 +1,12 @@
-"""Fall Challenge 2026 bot v4(読む用の Python 版)。
+"""Fall Challenge 2026 bot v5(読む用の Python 版)。
+
+v5 の C++ 版(versions/v5/bot.cpp)で今までに変えたのは、結果を変えない高速化(手順 7 の点数を
+64ビットのマスクで計算、同じ予測の盤面をまとめる、距離表を1ターン1回、O3 の pragma)と、
+局所探索で入れ替えても同じユニットを飛ばすこと(この Python 版にも入れた)。マスクでの計算は
+C++ だけの書き方で、点数は evaluate と同じ。
+既定値の変更(予測の深さを計算量で選ぶ、W_DIST 1、40ms)と B-6(予測した盤面での W_ATKR)も入れた。
+
+以下は v4 の説明。
 
 提出するのは C++ 版(bot.cpp)。この Python 版は同じロジックを読みやすく書いたもので、
 関数の分け方・手順の番号・タイブレークの順を bot.cpp とそろえている(動かしてのテストはしていない)。
@@ -44,16 +52,24 @@ W_ATKR = 3          # 相手が次のターンに ATTACK できる家に3体以�
 W_NEAR = 1          # 次のターンに取れそうな三角形1つ(どの角も自分のものか、隣に自分のユニット)
 NEAR_MISSING = 2    # W_NEAR で数えるのは、まだ自分のものでない角がこの数以下の三角形だけ
 CAP_THREAT = 1      # 1: 角に送る数を、隣にいる相手の数にも合わせる
-W_DIST = 2          # ユニットと、計画した目的地との距離 1歩ごと
-SEARCH_MS = 30      # 手順 7 の持ち時間(ターンの始めから)
+W_DIST = 1          # ユニットと、計画した目的地との距離 1歩ごと(v5 で 2 → 1)
+SEARCH_MS = 40      # 手順 7 の持ち時間(ターンの始めから。v5 で 30 → 40)
+TIME_SCALE = 100    # 手元のテスト用: 持ち時間の %(C++ 版の TIME_SCALE。12 で CodinGame 相当の計算量)
 PRED_SHARE = 30     # 持ち時間のうち、相手の予測に使う割合(%)
 W_UNSAFE = 0        # (G-24)相手がどう動いても囲まれうる家にいるユニット1体(試したが弱くなったので 0)
 UNSAFE_SPAWN = 1    # G-24 の最悪の場合に、相手の三角形からの SPAWN も数える
 # (B-9)予測の深さ。深さ 0 は「相手は動かない」とみなす。深さ d は、相手を深さ 0〜d-1 のそれぞれの
 # プレイヤーとして予測し(深さ k の相手は、こちらを深さ k-1 で予測する。以下同じ)、各予測に対する
 # ターンの終わりの点数を重み WPk(×10。相手が動かない場合は 10)で平均する
-PRED_DEPTH = 3
+PRED_DEPTH = 2      # 1ターン目の深さ(v5)
 WP = [30, 30, 30]   # WP0、WP1、WP2
+# (v5)よい予測の深さは計算できる量で変わる: 探索がたくさんできる時(手元のテスト)は深さ 3、
+# CodinGame の計算量(手元の約 1/8)では深さ 2。DEPTH_AUTO = 1 なら、1ターン目は PRED_DEPTH で動き、
+# 1ターン目の評価の回数を普通のターンの持ち時間に直した数が DEPTH3_EVALS 以上なら深さ 3、そうでなければ 2
+DEPTH_AUTO = 1
+DEPTH3_EVALS = 10000
+# (B-6)予測した盤面でも W_ATKR を数える: 3つの角に予測した相手のユニットがいる相手の三角形の隣の固まり
+ATKR_PRED = 1
 
 
 class Tri:
@@ -116,6 +132,8 @@ class Game:
                 mc, oc = oc, mc
             self.tris.append(Tri([a, b, c], o, mc, oc))
         self.preds = []  # (重み ×10, 予測した相手のユニットの、ターンの終わりの位置)
+        self.pred_atk = []  # 予測ごとの「相手が次に ATTACK できる家」(B-6)
+        self.eval_count = 0
 
         # 全点間の歩数(BFS)
         self.dist = []
@@ -647,16 +665,17 @@ class Game:
         for k, i in enumerate(self.spawns):
             my[self.tris[i].c[self.spawn_at[k]]] += 1
         op = [0 if self.attacked[h] else self.ou[h] for h in range(n)]
+        self.eval_count += 1
         s = self.eval_with(my, op, True)
         if not self.preds:
             return base + s
         wsum, r = 10, s * 10
-        for w, p in self.preds:
+        for k, (w, p) in enumerate(self.preds):
             wsum += w
-            r += w * self.eval_with(my, p, False)
+            r += w * self.eval_with(my, p, False, self.pred_atk[k])
         return base * wsum + r
 
-    def eval_with(self, my, op, with_risk):
+    def eval_with(self, my, op, with_risk, atk=None):
         """自分のユニットが my、相手のユニットが op の位置でターンを終えた時の点数。
         with_risk: 「このターンの相手の動きで囲まれうる」「ATTACK されうる」も数える(相手が動かない場合だけ)"""
         n = self.n
@@ -753,6 +772,10 @@ class Game:
             for h in range(n):
                 if self.attackable[h] and my2[h] > 2:
                     exposed += my2[h] - 2
+        elif atk is not None and W_ATKR > 0:  # (B-6)予測した盤面: その盤面で ATTACK できる家
+            for h in range(n):
+                if atk[h] and my2[h] > 2:
+                    exposed += my2[h] - 2
         score += (W_TRI * (held - theirs) + W_READY * ready + W_HOUSE * houses + W_KILL * killed
                   - W_LOSS * lost - W_RISK * risky - W_ATKR * exposed + W_NEAR * near_tri - W_UNSAFE * unsafe)
         return score
@@ -771,6 +794,17 @@ class Game:
             if frm < 0 or not self.attacked[frm]:
                 p[at] += 1
         self.preds.append((w, p))
+        # (B-6)この予測の盤面で、相手の三角形が次のターンに ATTACK できる家
+        atk = None
+        if ATKR_PRED:
+            atk = [False] * self.n
+            for t in self.tris:
+                if t.owner != 1 or any(p[c] < 1 for c in t.c):
+                    continue
+                for c in t.c:
+                    for v in self.adj[c]:
+                        atk[v] = True
+        self.pred_atk.append(atk)
 
     def step7_refine(self, deadline):
         """まず1体ずつの変更(sweep)、そのあと時間いっぱい、2〜3体を同時に変える(一緒に動いた時だけ得になる手、
@@ -803,9 +837,16 @@ class Game:
         """1つずつの変更で、点数が上がらなくなるまで繰り返す。点数を返す"""
         cur = self.evaluate()
         improved = True
+        # (v5) 出発・目的地・行き先が同じユニットは入れ替えても同じ。1体で改善がなければ、
+        # 何かが変わるまで残りは飛ばす(結果は同じで、評価の回数が減る)
+        tried = set()
         while improved and time.perf_counter() < deadline:
             improved = False
+            tried.clear()
             for k, u in enumerate(self.units):
+                key = (u.from_, u.target, u.at)
+                if key in tried:
+                    continue
                 keep = u.at
                 best_at, best = keep, cur
                 for v in [u.from_] + self.adj[u.from_]:
@@ -819,6 +860,9 @@ class Game:
                 if best_at != keep:
                     cur = best
                     improved = True
+                    tried.clear()
+                else:
+                    tried.add(key)
                 if k % 8 == 7 and time.perf_counter() >= deadline:
                     break
             for k in range(len(self.spawns)):
@@ -835,6 +879,7 @@ class Game:
                 if best_at != keep:
                     cur = best
                     improved = True
+                    tried.clear()
         return cur
 
     # ---- 8. コマンドを出す ----
@@ -894,6 +939,7 @@ def main():
     for _ in range(n):
         next(lines)  # 家の座標は使わない
     turn = 0
+    depth = PRED_DEPTH
     while True:
         turn += 1
         inp = Input()
@@ -902,9 +948,13 @@ def main():
         except StopIteration:
             return
         start = time.perf_counter()
-        budget = 0.4 if turn == 1 else SEARCH_MS / 1000
+        budget = (0.4 if turn == 1 else SEARCH_MS / 1000) * TIME_SCALE / 100
         # 0〜7. 相手の動きを予測して(手順 0 は plan_side の中)、こちらのターンを計画する
-        g = plan_side(inp, turn, False, PRED_DEPTH, start + budget)
+        g = plan_side(inp, turn, False, depth, start + budget)
+        if turn == 1 and DEPTH_AUTO:
+            # 普通のターンなら何回評価できるか(1ターン目は 400ms、普通は SEARCH_MS)
+            est = g.eval_count * SEARCH_MS // 400
+            depth = 3 if est >= DEPTH3_EVALS else 2
         cmds = g.step8_commands()
         print(";".join(cmds) if cmds else "WAIT", flush=True)
 
