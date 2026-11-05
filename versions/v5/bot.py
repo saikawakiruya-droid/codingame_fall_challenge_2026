@@ -1,4 +1,4 @@
-"""Fall Challenge 2026 bot v5(作業途中・未提出。読む用の Python 版)。
+"""Fall Challenge 2026 bot v5(読む用の Python 版)。
 
 v5 の C++ 版(versions/v5/bot.cpp)で今までに変えたのは、結果を変えない高速化(手順 7 の点数を
 64ビットのマスクで計算、同じ予測の盤面をまとめる、距離表を1ターン1回、O3 の pragma)と、

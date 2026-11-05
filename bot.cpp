@@ -1,4 +1,4 @@
-﻿// Fall Challenge 2026 bot v4 (submitted language: C++).
+// Fall Challenge 2026 bot v5 (submitted language: C++).
 // bot.py is the same logic in Python, kept as the readable reference:
 // every function and numbered step below matches the same one in bot.py.
 //
@@ -14,12 +14,15 @@
 //   7. local search on each unit's step of this turn (and each SPAWN corner): score the end of the
 //      turn with the referee's rules, against enemy units that stay and against the predicted moves
 //   8. commands
+// (v5) CodinGame compiles C++ without optimization flags: this pragma makes the bot about 2.2x faster there
+// (measured with TIME_LOG in a test game: 800 -> 1,800 evaluations in a 30ms turn)
+#pragma GCC optimize("O3")
 #include <bits/stdc++.h>
 using namespace std;
 
 static const int INF = 1000000000;
 static const int MAX_TURN = 200;
-static const int SAFE_DIST = 2;      // a corner with an enemy unit this close is "in danger"
+static int SAFE_DIST = 2;      // a corner with an enemy unit this close is "in danger"
 static int RECYCLE_COST = 2;   // points lost until a used triangle is captured again
 static int RISKY_COST = 8;     // same, for a triangle in danger (it may be taken meanwhile)
 static int UNIT_GAIN_DIV = 3;  // one unit earns about (remaining turns) / 3 points
@@ -39,17 +42,28 @@ static int W_ATKR = 3;    // one unit above 2 in a house an enemy triangle could
 static int W_NEAR = 1;    // a triangle we could take next turn (each corner ours or next to our unit)
 static int NEAR_MISSING = 2;  // W_NEAR counts triangles with at most this many corners not ours yet
 static int CAP_THREAT = 1;  // 1: units sent to a corner also match the enemy units next to it
-static int W_DIST = 2;    // one step between a unit and its planned target
-static int SEARCH_MS = 30;
+static int W_DIST = 1;    // one step between a unit and its planned target
+static int SEARCH_MS = 40;
+static int TIME_SCALE = 100;  // local tests: percent of every time budget (12 = about the compute of CodinGame)
 // (B-9) prediction depth: depth 0 assumes the enemy stays; depth d predicts the enemy as a player of
 // every depth k < d (the enemy of depth k predicts us with depth k - 1, and so on), and scores the end
 // of the turn against each prediction with weight WPk (x10, against 10 for "the enemy stays")
-static int PRED_DEPTH = 3;
+static int PRED_DEPTH = 2;
+// (v5) the best prediction depth depends on how much we can compute: depth 3 is stronger with a lot of
+// search (local tests), depth 2 with the compute of CodinGame (about 1/8 of a local test).
+// DEPTH_AUTO = 1: turn 1 uses PRED_DEPTH, then the depth is 3 when the evaluations of turn 1 scaled to a
+// normal turn reach DEPTH3_EVALS, else 2
+static int DEPTH_AUTO = 1;
+static int DEPTH3_EVALS = 10000;
 static int WP0 = 30, WP1 = 30, WP2 = 30;
 static int TIME_LOG = 0;   // local tests: print the time of each turn to stderr
 static int PRED_SHARE = 30; // percent of the time budget used to predict the enemy
 static int W_UNSAFE = 0;    // (G-24) a unit on a house with no neighbor that stays ours whatever the enemy does
 static int UNSAFE_SPAWN = 1; // G-24: the worst case counts the SPAWNs of enemy triangles too
+static int ATKR_PRED = 1;    // (B-6) also count W_ATKR on the predicted boards: our stacks next to an enemy triangle
+                             // whose 3 corners hold predicted enemy units (it can ATTACK them next turn)
+static int CHECK_EVAL = 0;   // local tests: also compute the plain evaluate and report a different score
+static int FAST_EVAL = 1;    // local tests: 0 uses only the plain evaluate (to compare the speed)
 
 struct Tri {
     int c[3];
@@ -133,22 +147,30 @@ struct Game {
                 swap_(t.meCan, t.opCan);
             }
 
-        // all-pairs BFS distances
-        dist.assign(n, vector<int>(n, INF));
-        for (int s = 0; s < n; s++) {
-            auto &d = dist[s];
-            d[s] = 0;
-            deque<int> q{s};
-            while (!q.empty()) {
-                int u = q.front();
-                q.pop_front();
-                for (int v : adj[u])
-                    if (d[v] == INF) {
-                        d[v] = d[u] + 1;
-                        q.push_back(v);
-                    }
+        // all-pairs BFS distances (v5: computed once per turn and shared by every plan of the turn)
+        static vector<vector<int>> distCache;
+        static const Input *distOf = nullptr;
+        static int distTurn = -1;
+        if (distOf != &in || distTurn != turn) {
+            distCache.assign(n, vector<int>(n, INF));
+            for (int s = 0; s < n; s++) {
+                auto &d = distCache[s];
+                d[s] = 0;
+                deque<int> q{s};
+                while (!q.empty()) {
+                    int u = q.front();
+                    q.pop_front();
+                    for (int v : adj[u])
+                        if (d[v] == INF) {
+                            d[v] = d[u] + 1;
+                            q.push_back(v);
+                        }
+                }
             }
+            distOf = &in;
+            distTurn = turn;
         }
+        dist = distCache;
 
         trisOf.assign(n, {});
         for (int i = 0; i < (int)tris.size(); i++)
@@ -717,6 +739,7 @@ struct Game {
             for (int c : t.c)
                 for (int v : adj[c]) attackable[v] = true;
         }
+        prepFast();
     }
     vector<int> reach, supply, worst;
     vector<bool> attackable;
@@ -725,6 +748,41 @@ struct Game {
     // have a prediction) against the predicted enemy moves
     vector<pair<int, vector<int>>> preds;  // (weight x10, predicted enemy units at the end of this turn)
     long long evaluate() {
+        evalCount++;
+        if (!fast) return evaluateRef();
+        int my[64], op[64];
+        long long base = 0;
+        for (int h = 0; h < n; h++) {
+            my[h] = 0;
+            op[h] = attacked[h] ? 0 : ou[h];
+        }
+        for (auto &u : units) {
+            my[u.at]++;
+            base -= (long long)W_DIST * dist[u.at][u.target];
+        }
+        for (size_t k = 0; k < spawns.size(); k++) my[tris[spawns[k]].c[spawnAt[k]]]++;
+        // weighted mean of the two, so the scale stays the same as with one board
+        // (scaled by the sum of the weights instead of divided, to keep every point of difference)
+        long long riskPart = 0;
+        long long s = evalFast(my, op, true, &riskPart);
+        long long res;
+        if (preds.empty()) res = base + s;
+        else {
+            // predictions equal to "the enemy stays" (or to each other) are scored once (the same sum)
+            long long r = s * 10 + (long long)wSame * (s - riskPart);
+            for (size_t k = 0; k < distinctPreds.size(); k++)
+                r += (long long)distinctPreds[k].first *
+                     evalFast(my, distinctPreds[k].second.data(), false, nullptr, predAtk[k]);
+            res = base * wsumPreds + r;
+        }
+        if (CHECK_EVAL) {
+            long long ref = evaluateRef();
+            if (ref != res) cerr << "CHECK_EVAL mismatch turn " << turn << " fast " << res << " ref " << ref << endl;
+        }
+        return res;
+    }
+    // the plain version of evaluate (the same score; checks the fast one, and is used on a map over 64 houses)
+    long long evaluateRef() {
         vector<int> my(n, 0), op(n, 0);
         long long base = 0;
         for (auto &u : units) {
@@ -733,8 +791,6 @@ struct Game {
         }
         for (size_t k = 0; k < spawns.size(); k++) my[tris[spawns[k]].c[spawnAt[k]]]++;
         for (int h = 0; h < n; h++) op[h] = attacked[h] ? 0 : ou[h];
-        // weighted mean of the two, so the scale stays the same as with one board
-        // (scaled by the sum of the weights instead of divided, to keep every point of difference)
         long long s = evalWith(my, op, true);
         if (preds.empty()) return base + s;
         long long wsum = 10, r = s * 10;
@@ -743,6 +799,208 @@ struct Game {
             r += (long long)w * evalWith(my, p, false);
         }
         return base * wsum + r;
+    }
+
+    // (v5) the same score as evalWith, computed with 64-bit masks of houses (C++ only, for speed:
+    // more local search in the same time)
+    bool fast = false;
+    vector<uint64_t> adjM, triM;
+    uint64_t hasAdjM = 0, attackM = 0;
+    long long evalCount = 0;
+    void prepFast() {
+        fast = FAST_EVAL && n <= 64;
+        if (!fast) return;
+        adjM.assign(n, 0);
+        hasAdjM = 0;
+        for (int h = 0; h < n; h++) {
+            for (int v : adj[h]) adjM[h] |= 1ULL << v;
+            if (!adj[h].empty()) hasAdjM |= 1ULL << h;
+        }
+        triM.assign(tris.size(), 0);
+        for (size_t i = 0; i < tris.size(); i++)
+            for (int c : tris[i].c) triM[i] |= 1ULL << c;
+        attackM = 0;
+        for (int h = 0; h < n; h++)
+            if (attackable[h]) attackM |= 1ULL << h;
+    }
+    // group the predicted boards: the ones equal to "the enemy stays" add their weight to wSame,
+    // equal ones are merged (called once the predictions are added, before step 7)
+    int wSame = 0;
+    long long wsumPreds = 10;
+    vector<pair<int, vector<int>>> distinctPreds;
+    vector<uint64_t> predAtk;  // (B-6) houses an enemy triangle could ATTACK next turn, on each predicted board
+    void groupPreds() {
+        wSame = 0;
+        wsumPreds = 10;
+        distinctPreds.clear();
+        predAtk.clear();
+        vector<int> op(n);
+        for (int h = 0; h < n; h++) op[h] = attacked[h] ? 0 : ou[h];
+        for (auto &[w, p] : preds) {
+            wsumPreds += w;
+            if (p == op && !(ATKR_PRED && W_ATKR > 0)) {
+                wSame += w;
+                continue;
+            }
+            bool merged = false;
+            for (auto &dp : distinctPreds)
+                if (dp.second == p) {
+                    dp.first += w;
+                    merged = true;
+                    break;
+                }
+            if (!merged) distinctPreds.push_back({w, p});
+        }
+        for (auto &dp : distinctPreds) {
+            uint64_t m = 0;
+            if (ATKR_PRED && fast)
+                for (auto &t : tris) {
+                    if (t.owner != 1) continue;
+                    const vector<int> &q = dp.second;
+                    if (q[t.c[0]] < 1 || q[t.c[1]] < 1 || q[t.c[2]] < 1) continue;
+                    for (int c : t.c) m |= adjM[c];
+                }
+            predAtk.push_back(m);
+        }
+    }
+    long long evalFast(const int *my, const int *op, bool withRisk, long long *riskOut, uint64_t atkMask = 0) {
+        // surrounded units die (once per turn)
+        uint64_t advMe = 0, advOp = 0;
+        for (int h = 0; h < n; h++) {
+            if (my[h] > op[h]) advMe |= 1ULL << h;
+            else if (op[h] > my[h]) advOp |= 1ULL << h;
+        }
+        int my2[64], op2[64];
+        int lost = 0, killed = 0;
+        for (int h = 0; h < n; h++) {
+            my2[h] = my[h];
+            op2[h] = op[h];
+            if (!((hasAdjM >> h) & 1)) continue;
+            uint64_t a = adjM[h];
+            if (my[h] > 0 && (a & ~advOp) == 0) {
+                lost += my[h];
+                my2[h] = 0;
+            }
+            if (op[h] > 0 && (a & ~advMe) == 0) {
+                killed += op[h];
+                op2[h] = 0;
+            }
+        }
+        // house owners after that
+        uint64_t adv2Me = 0, adv2Op = 0, occMe = 0, occOp = 0;
+        for (int h = 0; h < n; h++) {
+            if (my2[h] > op2[h]) adv2Me |= 1ULL << h;
+            else if (op2[h] > my2[h]) adv2Op |= 1ULL << h;
+            if (my2[h] > 0) occMe |= 1ULL << h;
+            if (op2[h] > 0) occOp |= 1ULL << h;
+        }
+        uint64_t own0 = 0, own1 = 0;
+        for (int h = 0; h < n; h++) {
+            uint64_t bit = 1ULL << h;
+            if (hasAdjM & bit) {
+                uint64_t a = adjM[h];
+                if ((a & ~adv2Me) == 0) {
+                    own0 |= bit;
+                    continue;
+                }
+                if ((a & ~adv2Op) == 0) {
+                    own1 |= bit;
+                    continue;
+                }
+            }
+            if (adv2Me & bit) own0 |= bit;
+            else if (adv2Op & bit) own1 |= bit;
+        }
+        int houses = __builtin_popcountll(own0);
+        // triangles
+        int held = 0, ready = 0, theirs = 0, nearTri = 0;
+        for (int i = 0; i < (int)tris.size(); i++) {
+            const Tri &t = tris[i];
+            uint64_t tm = triM[i];
+            int owner = usedTri[i] ? -1 : t.owner;
+            bool meCan = usedTri[i] ? false : t.meCan == 1;
+            bool emptyMe = (tm & occMe) == 0;
+            bool emptyOp = (tm & occOp) == 0;
+            bool canMe = owner != -1 ? owner != 0 : (meCan || emptyMe);
+            bool canOp = owner != -1 ? owner != 1 : (t.opCan == 1 || emptyOp);
+            int o = owner;
+            if (canMe && (tm & ~own0) == 0) o = 0;
+            if (canOp && (tm & ~own1) == 0) o = 1;
+            if (o == 0) held++;
+            else if (o == 1) theirs++;
+            else if (!meCan && emptyMe) ready++;
+            // can we take it next turn? every corner ours already, or one of our units next to it
+            if (W_NEAR > 0 && o != 0 && (canMe || emptyMe)) {
+                bool near = true;
+                int missing = 0;
+                for (int c : t.c) {
+                    if ((own0 >> c) & 1) continue;
+                    if (++missing > NEAR_MISSING || (adjM[c] & occMe) == 0) {
+                        near = false;
+                        break;
+                    }
+                }
+                if (near) nearTri++;
+            }
+        }
+        // units the enemy could surround with its own moves of this turn (the same rule as evalWith)
+        int risky = 0;
+        if (withRisk && W_RISK > 0 && RISK_MODE == 0) {
+            int mx[64];
+            for (int v = 0; v < n; v++) {
+                int m = 0;
+                for (int w : adj[v]) m = max(m, op2[w]);
+                mx[v] = m;
+            }
+            for (int h = 0; h < n; h++) {
+                if (my2[h] == 0 || adj[h].empty()) continue;
+                bool all = true;
+                for (int v : adj[h])
+                    if (!(op2[v] + mx[v] > my2[v])) {
+                        all = false;
+                        break;
+                    }
+                if (all) risky += my2[h];
+            }
+        }
+        if (withRisk && W_RISK > 0 && RISK_MODE == 1)
+            for (int h = 0; h < n; h++) {
+                if (my2[h] == 0 || adj[h].empty()) continue;
+                bool all = true;
+                int demand = 0;
+                for (int v : adj[h]) {
+                    if (reach[v] <= my[v]) {
+                        all = false;
+                        break;
+                    }
+                    demand += my[v] + 1;
+                }
+                if (all && demand <= supply[h]) risky += my2[h];
+            }
+        // (G-24) units on a house where the enemy can surround them whatever we predict
+        int unsafe = 0;
+        if (withRisk && W_UNSAFE > 0)
+            for (int h = 0; h < n; h++) {
+                if (my[h] == 0 || adj[h].empty()) continue;
+                bool ok = false;
+                for (int v : adj[h])
+                    if (my[v] >= worst[v]) {
+                        ok = true;
+                        break;
+                    }
+                if (!ok) unsafe += my[h];
+            }
+        // ATTACK next turn: a stack next to an enemy triangle that can attack loses everything
+        int exposed = 0;
+        if (W_ATKR > 0 && (withRisk || atkMask))
+            for (uint64_t m = withRisk ? attackM : atkMask; m; m &= m - 1) {
+                int h = __builtin_ctzll(m);
+                if (my2[h] > 2) exposed += my2[h] - 2;
+            }
+        long long riskTerms = -(long long)W_RISK * risky - (long long)W_ATKR * exposed - (long long)W_UNSAFE * unsafe;
+        if (riskOut) *riskOut = riskTerms;
+        return (long long)W_TRI * (held - theirs) + (long long)W_READY * ready + (long long)W_HOUSE * houses +
+               (long long)W_KILL * killed - (long long)W_LOSS * lost + (long long)W_NEAR * nearTri + riskTerms;
     }
 
     long long evalWith(const vector<int> &my, const vector<int> &op, bool withRisk) {
@@ -892,6 +1150,7 @@ struct Game {
     }
 
     void step7Refine(chrono::steady_clock::time_point deadline) {
+        groupPreds();
         long long cur = sweep(deadline);
         // then, until the time is up: change 2 or 3 units at once (moves that only pay off together,
         // like holding all the neighbors of a corner); keep the change if the score goes up
@@ -922,10 +1181,16 @@ struct Game {
     long long sweep(chrono::steady_clock::time_point deadline) {
         long long cur = evaluate();
         bool improved = true;
+        // (v5) units with the same start, target and step are interchangeable: once one of them found no
+        // better step, the others would not either (until something changes), so they are skipped
+        vector<array<int, 3>> tried;
         while (improved && chrono::steady_clock::now() < deadline) {
             improved = false;
+            tried.clear();
             for (size_t k = 0; k < units.size(); k++) {
                 Unit &u = units[k];
+                array<int, 3> key{u.from, u.target, u.at};
+                if (find(tried.begin(), tried.end(), key) != tried.end()) continue;
                 int keep = u.at;
                 int bestAt = keep;
                 long long best = cur;
@@ -944,6 +1209,9 @@ struct Game {
                 if (bestAt != keep) {
                     cur = best;
                     improved = true;
+                    tried.clear();
+                } else {
+                    tried.push_back(key);
                 }
                 if ((k & 7) == 7 && chrono::steady_clock::now() >= deadline) break;
             }
@@ -963,6 +1231,7 @@ struct Game {
                 if (bestAt != keep) {
                     cur = best;
                     improved = true;
+                    tried.clear();
                 }
             }
         }
@@ -1022,6 +1291,7 @@ struct Game {
     }
 };
 
+static long long T_PLAN = 0, T_REFINE = 0, N_PLAN = 0;  // TIME_LOG: microseconds in steps 1-6 / step 7
 static int predWeight(int k) { return k == 0 ? WP0 : k == 1 ? WP1 : k == 2 ? WP2 : 0; }
 
 // plan one side's turn (swap = true: the enemy's side) with the given prediction depth, using the
@@ -1042,6 +1312,7 @@ static Game planSide(const Input &in, int turn, bool swap, int depth, chrono::st
             ends.push_back({predWeight(k), e.endPositions()});
         }
     }
+    auto t0 = chrono::steady_clock::now();
     Game g;
     g.init(in, turn, swap);
     g.step1Attacks();
@@ -1052,7 +1323,13 @@ static Game planSide(const Input &in, int turn, bool swap, int depth, chrono::st
     g.step6Leftover();
     g.buildUnits();
     for (auto &[w, e] : ends) g.addPrediction(w, e);
+    auto t1 = chrono::steady_clock::now();
     g.step7Refine(deadline);
+    if (TIME_LOG) {
+        T_PLAN += chrono::duration_cast<chrono::microseconds>(t1 - t0).count();
+        T_REFINE += chrono::duration_cast<chrono::microseconds>(chrono::steady_clock::now() - t1).count();
+        N_PLAN++;
+    }
     return g;
 }
 
@@ -1061,12 +1338,12 @@ int main(int argc, char **argv) {
     // local tests only: NAME=VALUE overrides a weight (the submitted bot gets no arguments)
     map<string, int *> knobs = {{"W_TRI", &W_TRI},   {"W_READY", &W_READY}, {"W_HOUSE", &W_HOUSE},
                                 {"W_KILL", &W_KILL}, {"W_LOSS", &W_LOSS},   {"W_RISK", &W_RISK},
-                                {"W_DIST", &W_DIST}, {"SEARCH_MS", &SEARCH_MS}, {"W_ATKR", &W_ATKR}, {"RISK_MODE", &RISK_MODE},
+                                {"W_DIST", &W_DIST}, {"SEARCH_MS", &SEARCH_MS}, {"TIME_SCALE", &TIME_SCALE}, {"W_ATKR", &W_ATKR}, {"RISK_MODE", &RISK_MODE},
                                 {"RECYCLE_COST", &RECYCLE_COST}, {"RISKY_COST", &RISKY_COST}, {"UNIT_GAIN_DIV", &UNIT_GAIN_DIV},
                                 {"DEMAND_MUL", &DEMAND_MUL}, {"ATTACK_MIN", &ATTACK_MIN}, {"MAX_STACK", &MAX_STACK}, {"W_NEAR", &W_NEAR}, {"CAP_THREAT", &CAP_THREAT},
                                 {"PRED_SHARE", &PRED_SHARE}, {"TIME_LOG", &TIME_LOG}, {"NEAR_MISSING", &NEAR_MISSING},
                                 {"W_UNSAFE", &W_UNSAFE}, {"UNSAFE_SPAWN", &UNSAFE_SPAWN},
-                                {"PRED_DEPTH", &PRED_DEPTH}, {"WP0", &WP0}, {"WP1", &WP1}, {"WP2", &WP2}};
+                                {"PRED_DEPTH", &PRED_DEPTH}, {"DEPTH_AUTO", &DEPTH_AUTO}, {"DEPTH3_EVALS", &DEPTH3_EVALS}, {"SAFE_DIST", &SAFE_DIST}, {"CHECK_EVAL", &CHECK_EVAL}, {"ATKR_PRED", &ATKR_PRED}, {"FAST_EVAL", &FAST_EVAL}, {"WP0", &WP0}, {"WP1", &WP1}, {"WP2", &WP2}};
     for (int i = 1; i < argc; i++) {
         string a = argv[i];
         size_t eq = a.find('=');
@@ -1079,21 +1356,29 @@ int main(int argc, char **argv) {
         cin >> id >> x >> y;
     }
     int turn = 0;
+    int depth = PRED_DEPTH;
     while (true) {
         turn++;
         Input in;
         if (!in.read(n)) return 0;
         auto start = chrono::steady_clock::now();
-        int budget = turn == 1 ? 400 : SEARCH_MS;
+        long long budget = (long long)(turn == 1 ? 400 : SEARCH_MS) * 10 * TIME_SCALE;  // microseconds
         // 0-7. predict the enemy (step 0, inside planSide), then plan our turn
-        Game g = planSide(in, turn, false, PRED_DEPTH, start + chrono::milliseconds(budget));
+        Game g = planSide(in, turn, false, depth, start + chrono::microseconds(budget));
+        if (turn == 1 && DEPTH_AUTO) {
+            // evaluations a normal turn would get (turn 1 has 400ms instead of SEARCH_MS)
+            long long est = g.evalCount * SEARCH_MS / 400;
+            depth = est >= DEPTH3_EVALS ? 3 : 2;
+            if (TIME_LOG) cerr << "depth " << depth << " est " << est << endl;
+        }
         vector<string> cmds = g.step8Commands();
         string out;
         for (size_t i = 0; i < cmds.size(); i++) out += (i ? ";" : "") + cmds[i];
         cout << (out.empty() ? "WAIT" : out) << endl;
         if (TIME_LOG) {
             auto plan = chrono::duration_cast<chrono::milliseconds>(chrono::steady_clock::now() - start).count();
-            cerr << "turn " << turn << " ms " << plan << " units " << g.units.size() << endl;
+            cerr << "turn " << turn << " ms " << plan << " units " << g.units.size() << " evals " << g.evalCount << " plan_us " << T_PLAN << " refine_us " << T_REFINE << " plans " << N_PLAN << endl;
+            T_PLAN = T_REFINE = N_PLAN = 0;
         }
     }
 }

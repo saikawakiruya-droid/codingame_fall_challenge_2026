@@ -1,4 +1,4 @@
-// Fall Challenge 2026 bot v5 work in progress (not submitted; C++).
+// Fall Challenge 2026 bot v5 (submitted language: C++).
 // bot.py is the same logic in Python, kept as the readable reference:
 // every function and numbered step below matches the same one in bot.py.
 //
