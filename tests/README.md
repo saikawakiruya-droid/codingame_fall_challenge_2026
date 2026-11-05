@@ -65,6 +65,7 @@ python tests/log_stats.py                                     # logs/ 全部。�
 python tests/log_stats.py --glob "test_*_v2.log" --player me  # 自分の側
 python tests/log_stats.py logs/eval/<実行名>/mimic_spawner --player A   # sim match のログ(A / B)
 python tests/log_stats.py <ログ> --player me --shadow current # 同じ盤面で bot の応答時間を測る
+python tests/log_stats.py --glob "battle_v4_*.log" --agent 6849502 --player me --result loss   # Gold の v4 が負けた試合だけ
 ```
 
 - ログを `log_replay.cpp`(シミュレーターのエンジンを `#include`)で最初から再生し、各ターン開始時の盤面と両者の手、summary の事件(captured / surrounded / spawned / attacked / エラー)を 1ターン 1プレイヤー 1行にして集計する
