@@ -1,4 +1,16 @@
-"""Fall Challenge 2026 bot v5(読む用の Python 版)。
+"""Fall Challenge 2026 bot v7(読む用の Python 版)。
+
+v7: v5 に、v6 の盤面の項を補いとして足した(相手が動かない場合の盤面の採点だけに入る。予測はそのまま)。
+  - W_SUR: 相手がこのターンに実際に囲める家(ホールの条件、surroundable)にいる自分のユニット
+  - W_TRISK: 持っている三角形で、3つの角すべてを相手がこのターンに上回れるもの
+  - ATKR_FREE: W_ATKR で数えるのは、相手が ATTACK できる家でこの数を超える分
+  新しい重み(W_SUR・W_TRISK)は 0.1 点単位。脅威は「実際に起きる割合 × 起きた時の損」くらいの重みにする
+  (Gold のランキング戦では、囲まれうるユニットが実際に囲まれたのは 4〜7%、ATTACK されうるユニットは 11〜14%)
+  採用した重み(手元の比べ方 tests/sweep.py で決めた): W_SUR 10(1 点)を v5 の W_RISK の代わりに(W_RISK は 0)、
+  W_ATKR 3 → 1。W_TRISK・ATKR_FREE・C-10 の ATTACK の値(ATK_THREAT・ATK_DISARM)は試したが既定のまま
+
+以下は v5 の説明。
+
 
 v5 の C++ 版(versions/v5/bot.cpp)で今までに変えたのは、結果を変えない高速化(手順 7 の点数を
 64ビットのマスクで計算、同じ予測の盤面をまとめる、距離表を1ターン1回、O3 の pragma)と、
@@ -38,7 +50,11 @@ RISKY_COST = 8      # 同じく、危ない三角形(取り直す前に取られ
 UNIT_GAIN_DIV = 3   # ユニット1体は (残りターン) / 3 点くらい稼ぐ
 DEMAND_MUL = 3      # 「ユニットは足りている」= 3 × (取れる三角形の数 + 相手のユニット数)
 USE_ATTACK = True   # Silver(レベル2)では ATTACK が使える
-ATTACK_MIN = 4      # 相手のユニットがこの数以上いる家を ATTACK する
+ATTACK_MIN = 4      # ATTACK の値(v5 は相手のユニットの数)がこの数以上の家を ATTACK する
+# (v7、C-10)ATTACK の値に、倒す相手のユニットの数より多く足す分(0 = 使わない)
+ATK_THREAT = 0      # (1・2 を試して悪化)相手の固まりが、隣の「自分の三角形の角」の自分のユニットより多い時に足す
+ATK_DISARM = 0      # (1 を試してはっきりした差なし)相手の固まりが、3つの角に相手のいる相手の三角形の角にいる時、
+                    # その三角形が次のターンに ATTACK できる家の、自分のユニットの ATKR_FREE 体を超える分 × これを足す
 MAX_STACK = 3       # 余ったユニット: 1つの家に向かうのはこの数まで
 # 手順 7 の採点の重み(C++ 版はローカルのテストで引数から変えられる)
 W_TRI = 10          # 持っている三角形1つ(相手に取られた三角形1つは −)
@@ -47,8 +63,9 @@ W_HOUSE = 1         # 自分のものの家1軒
 W_KILL = 5          # 囲んで倒す相手のユニット1体
 W_LOSS = 8          # 囲まれて失う自分のユニット1体
 RISK_MODE = 0       # 0: 隣の家ごとに相手の1集団で数える / 1: 周りの相手すべて(試したが良くならなかった)
-W_RISK = 2          # このターンの相手の動きで囲まれうるユニット1体
-W_ATKR = 3          # 相手が次のターンに ATTACK できる家に3体以上置いた時、2体を超える1体ごと
+W_RISK = 0          # このターンの相手の動きで囲まれうるユニット1体(v5 は 2。v7 は 0 にして、同じ脅威を正確に数える W_SUR に置き換えた)
+W_ATKR = 1          # 相手が次のターンに ATTACK できる家で、ATKR_FREE 体を超える1体ごと(v5 は 3。v7 は 1: Gold のランキング戦で、
+                    # ATTACK されうるユニットのうち実際に ATTACK されたのは 11〜14%)
 W_NEAR = 1          # 次のターンに取れそうな三角形1つ(どの角も自分のものか、隣に自分のユニット)
 NEAR_MISSING = 2    # W_NEAR で数えるのは、まだ自分のものでない角がこの数以下の三角形だけ
 CAP_THREAT = 1      # 1: 角に送る数を、隣にいる相手の数にも合わせる
@@ -70,6 +87,11 @@ DEPTH_AUTO = 1
 DEPTH3_EVALS = 10000
 # (B-6)予測した盤面でも W_ATKR を数える: 3つの角に予測した相手のユニットがいる相手の三角形の隣の固まり
 ATKR_PRED = 1
+# (v7)v6 の盤面の項。相手が動かない場合の盤面だけで数える。W_SUR・W_TRISK は 0.1 点単位
+W_SUR = 10          # 相手がこのターンに実際に囲める家にいる自分のユニット1体(surroundable。10 = 1 点)
+SUR_SPAWN = 1       # W_SUR・W_TRISK で、相手の三角形からの SPAWN も数える(三角形1つにつき角のどれか1つに1体)
+W_TRISK = 0         # 持っている三角形で、3つの角すべてを相手がこのターンに上回れるもの1つ(op_reach。5・20 を試して良くならず 0)
+ATKR_FREE = 2       # W_ATKR で数えるのは、相手が ATTACK できる家で、この数を超える1体ごと
 
 
 class Tri:
@@ -243,6 +265,27 @@ class Game:
             if h != c:
                 self.moves.append((h, c))
 
+    def attack_value(self, h):
+        """(v7、C-10)家 h の相手のユニットを ATTACK で倒す値: 倒す数 + (ATK_THREAT)h の相手が、隣の家の
+        「自分の三角形の角」にいる自分のユニットより多い時(このターンに角を取られうる)+ (ATK_DISARM)h が、
+        3つの角に相手のユニットがいる相手の三角形の角の時、その三角形が次のターンに ATTACK できる家の、
+        自分のユニットの ATKR_FREE 体を超える分"""
+        val = self.ou[h]
+        if ATK_THREAT > 0:
+            if any(self.ou[h] > self.mu[v] and any(self.tris[i].owner == 0 for i in self.tris_of[v])
+                   for v in self.adj[h]):
+                val += ATK_THREAT
+        if ATK_DISARM > 0:
+            best = 0
+            for i in self.tris_of[h]:
+                t = self.tris[i]
+                if t.owner != 1 or any(self.ou[c] < 1 for c in t.c):
+                    continue
+                around = {v for c in t.c for v in self.adj[c]}
+                best = max(best, sum(self.mu[v] - ATKR_FREE for v in around if self.mu[v] > ATKR_FREE))
+            val += ATK_DISARM * best
+        return val
+
     # ---- 1. ATTACK を決める ----
     def step1_attacks(self):
         """自分の三角形の3つの角に、動かさないユニットが1体ずつあれば、角の隣の家の相手を全滅させられる。
@@ -258,12 +301,15 @@ class Game:
                 if any(self.free[c] < 1 for c in t.c):
                     continue
                 for h in range(self.n):
-                    if hit[h] or self.ou[h] < ATTACK_MIN:
+                    if hit[h] or self.ou[h] == 0:
+                        continue
+                    val = self.attack_value(h)
+                    if val < ATTACK_MIN:
                         continue
                     if not any(h in self.adj[c] for c in t.c):
                         continue
-                    if self.ou[h] > bv:
-                        bt, bh, bv = i, h, self.ou[h]
+                    if val > bv:
+                        bt, bh, bv = i, h, val
             if bt == -1:
                 break
             self.used_tri[bt] = True
@@ -643,6 +689,18 @@ class Game:
                 if t.owner == 1:
                     for c in t.c:
                         self.worst[c] += 1
+        # (v7)相手が今いる所からできること: op_reach[v] = このターンの終わりに v に立てる相手のユニットの最大
+        # (v とその隣の相手すべてが入り、v を角に持つ相手の三角形1つにつき1体 SPAWN する)
+        self.op0 = op
+        self.spawn_op = [0] * n
+        if SUR_SPAWN:
+            for t in self.tris:
+                if t.owner == 1:
+                    for c in t.c:
+                        self.spawn_op[c] += 1
+        self.op_reach = [self.reach[v] + self.spawn_op[v] for v in range(n)]
+        # 家 v に届く相手のユニットがいる家(v 自身と、その隣で相手のいる家)
+        self.src = [{w for w in [v] + self.adj[v] if op[w] > 0} for v in range(n)]
         # 相手の三角形が次のターンに ATTACK できる家(3つの角に相手のユニットがいる三角形の角の隣)
         self.attackable = [False] * n
         for t in self.tris:
@@ -666,18 +724,45 @@ class Game:
             my[self.tris[i].c[self.spawn_at[k]]] += 1
         op = [0 if self.attacked[h] else self.ou[h] for h in range(n)]
         self.eval_count += 1
-        s = self.eval_with(my, op, True)
+        # (v7)0.1 点単位の盤面の項(tenth)は、相手が動かない盤面(重み 10)だけで数えるので、s * 10 の横にそのまま足す
+        s, tenth = self.eval_with(my, op, True)
         if not self.preds:
-            return base + s
-        wsum, r = 10, s * 10
+            return (base + s) * 10 + tenth
+        wsum, r = 10, s * 10 + tenth
         for k, (w, p) in enumerate(self.preds):
             wsum += w
-            r += w * self.eval_with(my, p, False, self.pred_atk[k])
+            r += w * self.eval_with(my, p, False, self.pred_atk[k])[0]
         return base * wsum + r
 
+    def surroundable(self, h, my):
+        """(v7、v6 から)相手はこのターンに家 h の自分のユニットを囲めるか。h の隣の家 v それぞれに、
+        ターンの終わりに my[v] + 1 体の相手が要る。w にいる相手のユニットは w か w の隣で終われ、
+        相手の三角形はそれぞれ角のどれか1つに1体 SPAWN できる。ホールの条件: 隣の家のどの組 S でも、
+        S に届く相手のユニット(+ S への SPAWN)が S に要る数以上なら、全部を同時に満たせる。
+        (2つの角が S にある三角形は2回数える: 少しだけ慎重すぎる)"""
+        nb = self.adj[h]
+        if not nb or len(nb) > 12:
+            return False
+        need = [my[v] + 1 for v in nb]
+        if any(self.op_reach[v] < need[i] for i, v in enumerate(nb)):
+            return False  # 1つの隣の家だけで足りない(ほとんどはここ)
+        k = len(nb)
+        for m in range(1, 1 << k):
+            if m & (m - 1) == 0:
+                continue  # 1つだけの組は上で確かめた
+            idx = [i for i in range(k) if m >> i & 1]
+            srcs = set()
+            for i in idx:
+                srcs |= self.src[nb[i]]
+            have = sum(self.op0[w] for w in srcs) + sum(self.spawn_op[nb[i]] for i in idx)
+            if have < sum(need[i] for i in idx):
+                return False
+        return True
+
     def eval_with(self, my, op, with_risk, atk=None):
-        """自分のユニットが my、相手のユニットが op の位置でターンを終えた時の点数。
-        with_risk: 「このターンの相手の動きで囲まれうる」「ATTACK されうる」も数える(相手が動かない場合だけ)"""
+        """自分のユニットが my、相手のユニットが op の位置でターンを終えた時の (点数, 0.1 点単位の項)。
+        with_risk: 「このターンの相手の動きで囲まれうる」「ATTACK されうる」も数える(相手が動かない場合だけ)。
+        0.1 点単位の項(v7 の W_SUR・W_TRISK)も、相手が動かない場合だけ"""
         n = self.n
         score = 0
         # 囲まれたユニットが死ぬ(1ターンに1回)
@@ -713,7 +798,7 @@ class Game:
             if o == 0:
                 houses += 1
         # 三角形
-        held = ready = theirs = near_tri = 0
+        held = ready = theirs = near_tri = tri_risk = 0
         for i, t in enumerate(self.tris):
             owner = -1 if self.used_tri[i] else t.owner
             me_can = False if self.used_tri[i] else t.me_can == 1
@@ -730,6 +815,9 @@ class Game:
                 o = 1
             if o == 0:
                 held += 1
+                # (v7)3つの角すべてを、相手がこのターンに上回れる
+                if with_risk and W_TRISK > 0 and all(self.op_reach[c] > my2[c] for c in t.c):
+                    tri_risk += 1
             elif o == 1:
                 theirs += 1
             elif not me_can and empty_me:
@@ -766,19 +854,26 @@ class Game:
                     continue
                 if not any(my[v] >= self.worst[v] for v in self.adj[h]):
                     unsafe += my[h]
-        # 次のターンの ATTACK: 相手の三角形の隣の固まりは、まとめて消される
+        # (v7)相手がこのターンに実際に囲めるユニット
+        sur = 0
+        if with_risk and W_SUR > 0:
+            for h in range(n):
+                if my2[h] > 0 and self.surroundable(h, my):
+                    sur += my2[h]
+        tenth = -W_SUR * sur - W_TRISK * tri_risk
+        # 次のターンの ATTACK: 相手の三角形の隣の固まりは、まとめて消される(ATKR_FREE 体を超える分)
         exposed = 0
         if with_risk and W_ATKR > 0:
             for h in range(n):
-                if self.attackable[h] and my2[h] > 2:
-                    exposed += my2[h] - 2
+                if self.attackable[h] and my2[h] > ATKR_FREE:
+                    exposed += my2[h] - ATKR_FREE
         elif atk is not None and W_ATKR > 0:  # (B-6)予測した盤面: その盤面で ATTACK できる家
             for h in range(n):
-                if atk[h] and my2[h] > 2:
-                    exposed += my2[h] - 2
+                if atk[h] and my2[h] > ATKR_FREE:
+                    exposed += my2[h] - ATKR_FREE
         score += (W_TRI * (held - theirs) + W_READY * ready + W_HOUSE * houses + W_KILL * killed
                   - W_LOSS * lost - W_RISK * risky - W_ATKR * exposed + W_NEAR * near_tri - W_UNSAFE * unsafe)
-        return score
+        return score, tenth
 
     def end_positions(self):
         """この側のユニットのターンの終わりの位置: (出発の家, 行き先)。SPAWN は出発の家 -1"""
