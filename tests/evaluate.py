@@ -96,6 +96,7 @@ def main():
     ap.add_argument("--jobs", type=int, default=3, help="同時に回す相手の数")
     ap.add_argument("--threads", type=int, default=0, help="1相手の sim match のスレッド数(既定: コア数 / jobs)")
     ap.add_argument("--save-logs", action="store_true")
+    ap.add_argument("--stderr", action="store_true", help="--save-logs のログに bot の標準エラーも入れる")
     ap.add_argument("--out", default="", help="結果の置き場所(既定: メインの作業フォルダの reports/eval)")
     args = ap.parse_args()
 
@@ -124,7 +125,8 @@ def main():
     def one(o):
         logd = os.path.join(work, o.name) if args.save_logs else None
         rows = simlib.run_match(sim, me_cmd, o.command(), args.n, args.seed, args.league,
-                                os.path.join(work, f"{o.name}.csv"), threads, logd, "cg" if args.cg_time else None)
+                                os.path.join(work, f"{o.name}.csv"), threads, logd, "cg" if args.cg_time else None,
+                                with_stderr=args.stderr)
         print(f"  {o.name}: {sum(r['winner'] == 'A' for r in rows)}勝 / {len(rows)}試合 ({time.time() - t0:.0f}s)",
               flush=True)
         return o, rows

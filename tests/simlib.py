@@ -256,7 +256,7 @@ def resolve_bot(spec, name=None):
 CSV_FIELDS = ["seed", "a_seat", "score_a", "score_b", "winner", "end", "loser", "turns", "frames", "max_ms_a", "max_ms_b"]
 
 
-def run_match(sim, a_cmd, b_cmd, n, seed, league, csv_path, threads=4, log_dir=None, timeouts=None):
+def run_match(sim, a_cmd, b_cmd, n, seed, league, csv_path, threads=4, log_dir=None, timeouts=None, with_stderr=False):
     """sim match を WSL で回し、csv_path(Windows / Linux のパス)に 1試合1行の CSV を書いて、その行を返す。
     timeouts: None(sim の既定 5000/1000ms)、'cg'(CodinGame と同じ 1000/50ms)、(first, turn)。
 
@@ -270,6 +270,8 @@ def run_match(sim, a_cmd, b_cmd, n, seed, league, csv_path, threads=4, log_dir=N
             "--threads", str(max(1, threads)), "--csv", to_wsl(tmp), "--quiet"]
     if log_dir:
         args += ["--log-dir", to_wsl(log_dir)]
+        if with_stderr:
+            args += ["--stderr"]
     if timeouts == "cg":
         args += ["--cg-time"]
     elif timeouts:

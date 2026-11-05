@@ -45,9 +45,11 @@ CAP = (3, 5, 8, 10)
 MOVE_T = (1, 4, 8, 12)
 
 
-def run_replay(paths, league=0, shadow=None, shadow_player=None):
+def run_replay(paths, league=0, shadow=None, shadow_player=None, boards=False):
     exe = simlib.build_tool("log_replay", os.path.join(simlib.TESTS, "log_replay.cpp"))
     args = [exe]
+    if boards:
+        args += ["--boards"]
     if league:
         args += ["--league", str(league)]
     if shadow:
@@ -193,6 +195,7 @@ def main():
     ap.add_argument("--league", type=int, default=0, help="リーグを指定(既定: ログから推定)")
     ap.add_argument("--shadow", default="", help="同じ盤面で応答時間を測る bot(v3 / current / path.cpp)")
     ap.add_argument("--csv", default="", help="1ターン1行の数字を保存するファイル")
+    ap.add_argument("--boards", action="store_true", help="各ターン開始時の盤面と両者の手も出す(標準エラー)")
     args = ap.parse_args()
     simlib.check_wsl()
     paths = expand(args.paths or [simlib.logs_dir()], args.glob)
@@ -200,7 +203,7 @@ def main():
         sys.exit("ログが無い")
     shadow = simlib.resolve_bot(args.shadow).command() if args.shadow else None
     shadow_player = int(args.player) if args.player in ("0", "1") else None
-    rows = run_replay(paths, args.league, shadow, shadow_player)
+    rows = run_replay(paths, args.league, shadow, shadow_player, args.boards)
     if args.csv:
         with open(args.csv, "w", encoding="utf-8", newline="") as f:
             wr = csv.DictWriter(f, list(rows[0].keys()) if rows else ["file"])

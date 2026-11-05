@@ -7,6 +7,7 @@
 // 使い方:
 //   log_replay [--league N] [--shadow "CMD" --shadow-player P] <ログ or フォルダ> ... > out.csv
 //   --league N        リーグを指定(既定: sim replay と同じくログから推定)
+//   --boards          各ターン開始時の盤面(家ごとのユニット 自分/相手、三角形の持ち主)と両者の手を標準エラーに出す
 //   --shadow CMD      各ターン、プレイヤー P(既定: 自分の側。無ければ 0)と同じ入力を bot CMD にも渡して応答時間を測る
 //                     (bot の手は盤面に反映しない)。列 shadow_ms に入る
 //
@@ -168,12 +169,14 @@ std::string csvq(std::string s) {
 int main(int argc, char** argv) {
     std::string shadowCmd;
     int shadowPlayer = -1, leagueOpt = 0;
+    bool boards = false;
     std::vector<std::string> paths;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         if (a == "--shadow" && i + 1 < argc) shadowCmd = argv[++i];
         else if (a == "--shadow-player" && i + 1 < argc) shadowPlayer = std::stoi(argv[++i]);
         else if (a == "--league" && i + 1 < argc) leagueOpt = std::stoi(argv[++i]);
+        else if (a == "--boards") boards = true;
         else paths.push_back(a);
     }
     if (paths.empty()) {
@@ -262,6 +265,25 @@ int main(int argc, char** argv) {
         }
         std::string fname = fs::u8path(path).filename().u8string();
         int endTurn = nt;
+        if (boards)
+            for (int t = 0; t < nt; t++) {
+                const Snapshot& s = turns[t].s;
+                std::string line = "board " + fname + " T" + std::to_string(t + 1) + " score " +
+                                   std::to_string(s.score[0]) + "-" + std::to_string(s.score[1]) + " units";
+                for (size_t h = 0; h < s.units.size(); h++)
+                    if (s.units[h][0] || s.units[h][1])
+                        line += " " + std::to_string(h) + ":" + std::to_string(s.units[h][0]) + "/" +
+                                std::to_string(s.units[h][1]);
+                for (int p = 0; p < 2; p++) {
+                    line += " | tri" + std::to_string(p);
+                    for (size_t k = 0; k < s.owner.size(); k++)
+                        if (s.owner[k] == p)
+                            line += " " + std::to_string(s.corners[k][0]) + "-" + std::to_string(s.corners[k][1]) + "-" +
+                                    std::to_string(s.corners[k][2]);
+                }
+                fprintf(stderr, "%s\n  cmd0: %s\n  cmd1: %s\n", line.c_str(), turns[t].cmd[0].c_str(),
+                        turns[t].cmd[1].c_str());
+            }
         for (int t = 0; t < nt; t++) {
             const Snapshot& s = turns[t].s;
             const Snapshot& nx = t + 1 < nt ? turns[t + 1].s : last;
