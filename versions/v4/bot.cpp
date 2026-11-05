@@ -40,7 +40,11 @@ static int NEAR_MISSING = 2;  // W_NEAR counts triangles with at most this many 
 static int CAP_THREAT = 1;  // 1: units sent to a corner also match the enemy units next to it
 static int W_DIST = 2;    // one step between a unit and its planned target
 static int SEARCH_MS = 30;
-static int W_PRED = 30;     // weight (x10) of the score against the predicted enemy moves (0: no prediction)
+// (B-9) prediction depth: depth 0 assumes the enemy stays; depth d predicts the enemy as a player of
+// every depth k < d (the enemy of depth k predicts us with depth k - 1, and so on), and scores the end
+// of the turn against each prediction with weight WPk (x10, against 10 for "the enemy stays")
+static int PRED_DEPTH = 3;
+static int WP0 = 30, WP1 = 30, WP2 = 30;
 static int TIME_LOG = 0;   // local tests: print the time of each turn to stderr
 static int PRED_SHARE = 30; // percent of the time budget used to predict the enemy
 static int W_UNSAFE = 0;    // (G-24) a unit on a house with no neighbor that stays ours whatever the enemy does
@@ -718,7 +722,7 @@ struct Game {
 
     // score of the end of the turn (bigger is better): against enemy units that stay, plus (when we
     // have a prediction) against the predicted enemy moves
-    vector<int> opPred;  // predicted enemy units at the end of this turn (empty: no prediction)
+    vector<pair<int, vector<int>>> preds;  // (weight x10, predicted enemy units at the end of this turn)
     long long evaluate() {
         vector<int> my(n, 0), op(n, 0);
         long long base = 0;
@@ -729,10 +733,15 @@ struct Game {
         for (size_t k = 0; k < spawns.size(); k++) my[tris[spawns[k]].c[spawnAt[k]]]++;
         for (int h = 0; h < n; h++) op[h] = attacked[h] ? 0 : ou[h];
         // weighted mean of the two, so the scale stays the same as with one board
-        // (scaled by 10 + W_PRED instead of divided, to keep every point of difference)
+        // (scaled by the sum of the weights instead of divided, to keep every point of difference)
         long long s = evalWith(my, op, true);
-        if (opPred.empty()) return base + s;
-        return base * (10 + W_PRED) + s * 10 + (long long)W_PRED * evalWith(my, opPred, false);
+        if (preds.empty()) return base + s;
+        long long wsum = 10, r = s * 10;
+        for (auto &[w, p] : preds) {
+            wsum += w;
+            r += (long long)w * evalWith(my, p, false);
+        }
+        return base * wsum + r;
     }
 
     long long evalWith(const vector<int> &my, const vector<int> &op, bool withRisk) {
@@ -881,20 +890,6 @@ struct Game {
         return score;
     }
 
-    // sweeps: for each unit (then each SPAWN), take the option that raises the score most;
-    // repeat until nothing improves or the time is up
-    // all the steps (used for the enemy prediction)
-    void planUntil(chrono::steady_clock::time_point deadline) {
-        step1Attacks();
-        step2ChooseSpawns();
-        step3Guards();
-        step4Recycle();
-        step5Capture();
-        step6Leftover();
-        buildUnits();
-        step7Refine(deadline);
-    }
-
     void step7Refine(chrono::steady_clock::time_point deadline) {
         long long cur = sweep(deadline);
         // then, until the time is up: change 2 or 3 units at once (moves that only pay off together,
@@ -985,10 +980,11 @@ struct Game {
         return r;
     }
     // our ATTACKs kill the enemy units that start on the attacked houses
-    void setPrediction(const vector<pair<int, int>> &enemyEnd) {
-        opPred.assign(n, 0);
+    void addPrediction(int w, const vector<pair<int, int>> &enemyEnd) {
+        vector<int> p(n, 0);
         for (auto &[from, at] : enemyEnd)
-            if (from < 0 || !attacked[from]) opPred[at]++;
+            if (from < 0 || !attacked[from]) p[at]++;
+        preds.push_back({w, p});
     }
 
     // ---- 8. commands ----
@@ -1025,6 +1021,40 @@ struct Game {
     }
 };
 
+static int predWeight(int k) { return k == 0 ? WP0 : k == 1 ? WP1 : k == 2 ? WP2 : 0; }
+
+// plan one side's turn (swap = true: the enemy's side) with the given prediction depth, using the
+// time until `deadline`. Depth d first plans the other side with every depth k < d that has a weight
+// (step 0), each in its own share of the prediction time, then runs steps 1-7 against those predictions
+static Game planSide(const Input &in, int turn, bool swap, int depth, chrono::steady_clock::time_point deadline) {
+    auto now = chrono::steady_clock::now();
+    long long total = max<long long>(0, chrono::duration_cast<chrono::microseconds>(deadline - now).count());
+    vector<pair<int, vector<pair<int, int>>>> ends;  // (weight, the other side's end positions)
+    vector<int> ks;
+    for (int k = 0; k < depth; k++)
+        if (predWeight(k) > 0) ks.push_back(k);
+    if (!ks.empty()) {
+        long long share = total * PRED_SHARE / 100 / (long long)ks.size();
+        for (int k : ks) {
+            auto d = chrono::steady_clock::now() + chrono::microseconds(share);
+            Game e = planSide(in, turn, !swap, k, d);
+            ends.push_back({predWeight(k), e.endPositions()});
+        }
+    }
+    Game g;
+    g.init(in, turn, swap);
+    g.step1Attacks();
+    g.step2ChooseSpawns();
+    g.step3Guards();
+    g.step4Recycle();
+    g.step5Capture();
+    g.step6Leftover();
+    g.buildUnits();
+    for (auto &[w, e] : ends) g.addPrediction(w, e);
+    g.step7Refine(deadline);
+    return g;
+}
+
 int main(int argc, char **argv) {
     ios::sync_with_stdio(false);
     // local tests only: NAME=VALUE overrides a weight (the submitted bot gets no arguments)
@@ -1033,8 +1063,9 @@ int main(int argc, char **argv) {
                                 {"W_DIST", &W_DIST}, {"SEARCH_MS", &SEARCH_MS}, {"W_ATKR", &W_ATKR}, {"RISK_MODE", &RISK_MODE},
                                 {"RECYCLE_COST", &RECYCLE_COST}, {"RISKY_COST", &RISKY_COST}, {"UNIT_GAIN_DIV", &UNIT_GAIN_DIV},
                                 {"DEMAND_MUL", &DEMAND_MUL}, {"ATTACK_MIN", &ATTACK_MIN}, {"MAX_STACK", &MAX_STACK}, {"W_NEAR", &W_NEAR}, {"CAP_THREAT", &CAP_THREAT},
-                                {"W_PRED", &W_PRED}, {"PRED_SHARE", &PRED_SHARE}, {"TIME_LOG", &TIME_LOG}, {"NEAR_MISSING", &NEAR_MISSING},
-                                {"W_UNSAFE", &W_UNSAFE}, {"UNSAFE_SPAWN", &UNSAFE_SPAWN}};
+                                {"PRED_SHARE", &PRED_SHARE}, {"TIME_LOG", &TIME_LOG}, {"NEAR_MISSING", &NEAR_MISSING},
+                                {"W_UNSAFE", &W_UNSAFE}, {"UNSAFE_SPAWN", &UNSAFE_SPAWN},
+                                {"PRED_DEPTH", &PRED_DEPTH}, {"WP0", &WP0}, {"WP1", &WP1}, {"WP2", &WP2}};
     for (int i = 1; i < argc; i++) {
         string a = argv[i];
         size_t eq = a.find('=');
@@ -1053,26 +1084,8 @@ int main(int argc, char **argv) {
         if (!in.read(n)) return 0;
         auto start = chrono::steady_clock::now();
         int budget = turn == 1 ? 400 : SEARCH_MS;
-        vector<pair<int, int>> enemyEnd;
-        bool predict = W_PRED > 0;
-        if (predict) {
-            // 0. predict the enemy: plan its turn with the same steps, from its side
-            Game e;
-            e.init(in, turn, true);
-            e.planUntil(start + chrono::milliseconds(budget * PRED_SHARE / 100));
-            enemyEnd = e.endPositions();
-        }
-        Game g;
-        g.init(in, turn, false);
-        g.step1Attacks();
-        g.step2ChooseSpawns();
-        g.step3Guards();
-        g.step4Recycle();
-        g.step5Capture();
-        g.step6Leftover();
-        g.buildUnits();
-        if (predict) g.setPrediction(enemyEnd);
-        g.step7Refine(start + chrono::milliseconds(budget));
+        // 0-7. predict the enemy (step 0, inside planSide), then plan our turn
+        Game g = planSide(in, turn, false, PRED_DEPTH, start + chrono::milliseconds(budget));
         vector<string> cmds = g.step8Commands();
         string out;
         for (size_t i = 0; i < cmds.size(); i++) out += (i ? ";" : "") + cmds[i];
