@@ -1,0 +1,1273 @@
+// Fall Challenge 2026 bot v6 (submitted language: C++).
+// bot.py is the same logic in Python, kept as the readable reference:
+// every function and numbered step below matches the same one in bot.py.
+//
+// (v6) No prediction of the enemy's moves any more (v3-v5 ran our own plan for the enemy). Instead the
+// end-of-turn score of step 7 is one evaluation of the board, summed over local parts (houses, stacks,
+// triangles). Enemy units count by what they CAN do from where they are now: which of our stacks they
+// could surround this turn, which of our triangles they could take, which stacks their triangles could
+// ATTACK next turn. The weights come from Gold ranked battles (tests/board_study.py) and local tests.
+//
+// Steps of a turn:
+//   1. choose ATTACKs (Silver: league level 2)
+//   2. choose triangles to SPAWN from
+//   3. choose houses to guard
+//   4. empty the corners of used triangles so they can be captured again
+//   5. go capture triangles (a corner is taken by standing on it, or by holding all its neighbors)
+//   6. spread the leftover units one by one
+//   7. local search on each unit's step of this turn (and each SPAWN corner): score the board at the end
+//      of the turn (enemy units where they are now, plus what they can do from there)
+//   8. commands
+// (v5) CodinGame compiles C++ without optimization flags: this pragma makes the bot about 2.2x faster there
+// (measured with TIME_LOG in a test game: 800 -> 1,800 evaluations in a 30ms turn)
+#pragma GCC optimize("O3")
+#include <bits/stdc++.h>
+using namespace std;
+
+static const int INF = 1000000000;
+static const int MAX_TURN = 200;
+static int SAFE_DIST = 2;      // a corner with an enemy unit this close is "in danger"
+static int RECYCLE_COST = 2;   // points lost until a used triangle is captured again
+static int RISKY_COST = 8;     // same, for a triangle in danger (it may be taken meanwhile)
+static int UNIT_GAIN_DIV = 3;  // one unit earns about (remaining turns) / 3 points
+static int DEMAND_MUL = 3;     // "enough units" = 3 * (capturable triangles + enemy units)
+static const bool USE_ATTACK = true; // Silver (level 2) allows ATTACK
+static int ATTACK_MIN = 4;     // attack a house with at least this many enemy units
+static int MAX_STACK = 3;      // leftover units: at most this many going to the same house
+// weights of the end-of-turn score (step 7). Not const: a local test can override them, e.g. "W_RISK=0"
+static int W_TRI = 10;    // a triangle we hold (minus one the enemy takes)
+static int W_READY = 4;   // a used triangle whose corners are all empty (capturable again)
+static int W_HOUSE = 1;   // a house we own
+static int W_KILL = 5;    // an enemy unit surrounded
+static int W_LOSS = 8;    // one of our units surrounded
+static int W_RISK = 0;    // (v5, off in v6: replaced by W_SUR) a unit the enemy could surround, one enemy group per neighbor
+// (v6) one of our units on a house the enemy can really surround this turn: with its moves of one step
+// (and its SPAWNs), every neighbor of the house can get more enemy units than ours (Hall's condition)
+static int W_SUR = 2;
+static int SUR_SPAWN = 1;  // the enemy SPAWNs count in W_SUR (one unit per enemy triangle, on one of its corners)
+static int W_TRISK = 0;    // (v6) a triangle we hold whose 3 corners the enemy can all outnumber this turn
+static int ATKR_FREE = 2;  // W_ATKR counts the units above this many on a house an enemy triangle can ATTACK
+static int W_ATKR = 3;    // one unit above 2 in a house an enemy triangle could ATTACK next turn
+static int W_NEAR = 1;    // a triangle we could take next turn (each corner ours or next to our unit)
+static int NEAR_MISSING = 2;  // W_NEAR counts triangles with at most this many corners not ours yet
+static int CAP_THREAT = 1;  // 1: units sent to a corner also match the enemy units next to it
+static int W_DIST = 1;    // one step between a unit and its planned target
+static int SEARCH_MS = 40;
+static int TIME_SCALE = 100;  // local tests: percent of every time budget (12 = about the compute of CodinGame)
+static int TIME_LOG = 0;   // local tests: print the time of each turn to stderr
+static int CHECK_EVAL = 0;   // local tests: also compute the plain evaluate and report a different score
+static int FAST_EVAL = 1;    // local tests: 0 uses only the plain evaluate (to compare the speed)
+
+struct Tri {
+    int c[3];
+    int owner, meCan, opCan;
+};
+
+// one turn of input
+struct Input {
+    int n, myScore, opScore;
+    vector<int> mu, ou;
+    vector<vector<int>> adj;
+    vector<Tri> tris;
+
+    bool read(int n_) {
+        n = n_;
+        if (!(cin >> myScore >> opScore)) return false;
+        mu.assign(n, 0);
+        ou.assign(n, 0);
+        for (int i = 0; i < n; i++) {
+            int h, a, b;
+            cin >> h >> a >> b;
+            mu[h] = a;
+            ou[h] = b;
+        }
+        adj.assign(n, {});
+        int pathCount;
+        cin >> pathCount;
+        for (int i = 0; i < pathCount; i++) {
+            int a, b;
+            cin >> a >> b;
+            adj[a].push_back(b);
+            adj[b].push_back(a);
+        }
+        for (auto &l : adj) sort(l.begin(), l.end());  // neighbors in id order, like the referee
+        int triCount;
+        cin >> triCount;
+        tris.resize(triCount);
+        for (auto &t : tris) cin >> t.c[0] >> t.c[1] >> t.c[2] >> t.owner >> t.meCan >> t.opCan;
+        int linkable;
+        cin >> linkable;
+        for (int i = 0; i < linkable; i++) {
+            int a, b;
+            cin >> a >> b;
+        }
+        return true;
+    }
+};
+
+struct Game {
+    int n, turn;
+    int myScore, opScore;
+    vector<int> mu, ou;
+    vector<vector<int>> adj;
+    vector<Tri> tris;
+    vector<vector<int>> dist, trisOf, pd;
+    vector<int> opd;
+    vector<bool> trap, danger;
+    int myUnits, opUnits;
+    // plan in progress
+    vector<int> freeU, have;
+    vector<bool> forbidden;
+    vector<pair<int, int>> moves;
+    vector<int> spawns;
+    vector<bool> usedTri;
+    vector<pair<int, int>> attacks;  // (triangle, target)
+
+    // set up from the input; swap = true looks at the board from the enemy's side
+    // (used to predict the enemy's moves of this turn)
+    void init(const Input &in, int turn_, bool swap) {
+        n = in.n;
+        turn = turn_;
+        myScore = swap ? in.opScore : in.myScore;
+        opScore = swap ? in.myScore : in.opScore;
+        mu = swap ? in.ou : in.mu;
+        ou = swap ? in.mu : in.ou;
+        adj = in.adj;
+        tris = in.tris;
+        if (swap)
+            for (auto &t : tris) {
+                if (t.owner != -1) t.owner = 1 - t.owner;
+                swap_(t.meCan, t.opCan);
+            }
+
+        // all-pairs BFS distances (v5: computed once per turn and shared by every plan of the turn)
+        static vector<vector<int>> distCache;
+        static const Input *distOf = nullptr;
+        static int distTurn = -1;
+        if (distOf != &in || distTurn != turn) {
+            distCache.assign(n, vector<int>(n, INF));
+            for (int s = 0; s < n; s++) {
+                auto &d = distCache[s];
+                d[s] = 0;
+                deque<int> q{s};
+                while (!q.empty()) {
+                    int u = q.front();
+                    q.pop_front();
+                    for (int v : adj[u])
+                        if (d[v] == INF) {
+                            d[v] = d[u] + 1;
+                            q.push_back(v);
+                        }
+                }
+            }
+            distOf = &in;
+            distTurn = turn;
+        }
+        dist = distCache;
+
+        trisOf.assign(n, {});
+        for (int i = 0; i < (int)tris.size(); i++)
+            for (int c : tris[i].c) trisOf[c].push_back(i);
+
+        opd.assign(n, INF);
+        for (int h = 0; h < n; h++)
+            for (int x = 0; x < n; x++)
+                if (ou[x] > 0 && dist[h][x] < opd[h]) opd[h] = dist[h][x];
+
+        myUnits = opUnits = 0;
+        for (int h = 0; h < n; h++) {
+            myUnits += mu[h];
+            opUnits += ou[h];
+        }
+
+        // trap: every neighbor already has more enemy units; units there die this turn
+        trap.assign(n, false);
+        for (int h = 0; h < n; h++) {
+            if (adj[h].empty()) continue;
+            bool all = true;
+            for (int v : adj[h])
+                if (!(ou[v] > mu[v])) all = false;
+            trap[h] = all;
+        }
+
+        freeU = mu;
+        have.assign(n, 0);
+        forbidden.assign(n, false);
+        moves.clear();
+        spawns.clear();
+        attacks.clear();
+        usedTri.assign(tris.size(), false);
+    }
+    static void swap_(int &a, int &b) {
+        int t = a;
+        a = b;
+        b = t;
+    }
+
+    // ---- small helpers ----
+
+    int owner(int h) {
+        if (!adj[h].empty()) {
+            bool allMe = true, allOp = true;
+            for (int v : adj[h]) {
+                if (!(mu[v] > ou[v])) allMe = false;
+                if (!(ou[v] > mu[v])) allOp = false;
+            }
+            if (allMe) return 0;
+            if (allOp) return 1;
+        }
+        if (mu[h] > ou[h]) return 0;
+        if (ou[h] > mu[h]) return 1;
+        return -1;
+    }
+    int threat(int h) {
+        int t = ou[h];
+        for (int v : adj[h]) t = max(t, ou[v]);
+        return t;
+    }
+    int dangerCorners(int i) {
+        int k = 0;
+        for (int c : tris[i].c)
+            if (opd[c] <= SAFE_DIST) k++;
+        return k;
+    }
+    bool safe(int i) { return dangerCorners(i) < 2; }
+    int needCap(int h) { return CAP_THREAT ? max({1, ou[h] + 1, threat(h)}) : max(1, ou[h] + 1); }
+    int needSur(int h) { return max(1, ou[h] + 1); }  // a neighbor held while surrounding a corner
+    int needGuard(int h) { return max(1, threat(h) + 1); }
+
+    vector<int> recycleCandidates() {
+        vector<int> res;
+        for (int i = 0; i < (int)tris.size(); i++) {
+            const Tri &t = tris[i];
+            if ((t.owner == -1 && t.meCan == 0) || usedTri[i]) {
+                int close = 0;
+                for (int c : t.c)
+                    if (opd[c] <= 1) close++;
+                if (close < 2) res.push_back(i);
+            }
+        }
+        return res;
+    }
+    int nearestFree(int c) {
+        int best = -1;
+        for (int h = 0; h < n; h++)
+            if (freeU[h] > 0 && pd[c][h] < INF && (best == -1 || pd[c][h] < pd[c][best])) best = h;
+        return best;
+    }
+    void send(int h, int c, int k) {
+        freeU[h] -= k;
+        have[c] += k;
+        for (int i = 0; i < k; i++)
+            if (h != c) moves.push_back({h, c});
+    }
+
+    // ---- 1. choose ATTACKs ----
+    // an owned triangle with an unmoved unit on each corner kills every enemy unit on a house
+    // next to one of its corners; worth it when the house holds ATTACK_MIN enemy units or more
+    void step1Attacks() {
+        if (!USE_ATTACK) return;
+        vector<bool> hit(n, false);
+        while (true) {
+            int bt = -1, bh = -1, bv = 0;
+            for (int i = 0; i < (int)tris.size(); i++) {
+                const Tri &t = tris[i];
+                if (t.owner != 0 || usedTri[i]) continue;
+                if (freeU[t.c[0]] < 1 || freeU[t.c[1]] < 1 || freeU[t.c[2]] < 1) continue;
+                for (int h = 0; h < n; h++) {
+                    if (hit[h] || ou[h] < ATTACK_MIN) continue;
+                    bool near = false;
+                    for (int c : t.c)
+                        for (int v : adj[c])
+                            if (v == h) near = true;
+                    if (!near) continue;
+                    if (ou[h] > bv) {
+                        bt = i;
+                        bh = h;
+                        bv = ou[h];
+                    }
+                }
+            }
+            if (bt == -1) break;
+            usedTri[bt] = true;
+            hit[bh] = true;
+            for (int c : tris[bt].c) freeU[c]--;  // these units are spent by the attack
+            attacks.push_back({bt, bh});
+        }
+    }
+
+    // ---- 2. choose triangles to SPAWN from ----
+    void step2ChooseSpawns() {
+        int rem = MAX_TURN - turn;
+        vector<bool> targetHouse(n, false);
+        int capturable = 0;
+        for (auto &t : tris)
+            if (t.owner != 0 && t.meCan == 1) {
+                capturable++;
+                for (int c : t.c) targetHouse[c] = true;
+            }
+        int demand = DEMAND_MUL * (capturable + opUnits);
+
+        vector<pair<int, int>> cands;
+        for (int i = 0; i < (int)tris.size(); i++) {
+            if (tris[i].owner != 0 || usedTri[i]) continue;
+            int travel = INF;
+            for (int c : tris[i].c)
+                for (int x = 0; x < n; x++)
+                    if (targetHouse[x] && dist[c][x] < travel) travel = dist[c][x];
+            cands.push_back({travel, i});
+        }
+        sort(cands.begin(), cands.end());
+
+        for (auto &[travel, i] : cands) {
+            if (myUnits + (int)spawns.size() >= demand) break;
+            if (travel >= INF) travel = 0;
+            int gain = (rem - travel) / UNIT_GAIN_DIV;
+            if (rem - travel < 0) gain = -((travel - rem + UNIT_GAIN_DIV - 1) / UNIT_GAIN_DIV);
+            int cost = safe(i) ? RECYCLE_COST : RISKY_COST;
+            if (gain > cost) {
+                spawns.push_back(i);
+                usedTri[i] = true;
+            }
+        }
+    }
+
+    // ---- 3. choose houses to guard ----
+    void step3Guards() {
+        int T = tris.size();
+        vector<bool> recycleCorner(n, false);
+        for (int i : recycleCandidates())
+            for (int c : tris[i].c) recycleCorner[c] = true;
+
+        vector<int> uncovered;
+        for (int i = 0; i < T; i++)
+            if (tris[i].owner == 0 && !usedTri[i] && !safe(i)) uncovered.push_back(i);
+        vector<bool> covered(T, false);
+        while (true) {
+            vector<bool> isLeft(T, false);
+            bool any = false;
+            for (int i : uncovered)
+                if (!covered[i]) {
+                    isLeft[i] = true;
+                    any = true;
+                }
+            if (!any) break;
+            vector<bool> cand(n, false);
+            for (int i = 0; i < T; i++)
+                if (isLeft[i])
+                    for (int c : tris[i].c) cand[c] = true;
+            int best = -1;
+            tuple<int, int, int, int> bestKey;
+            for (int g = 0; g < n; g++) {
+                if (!cand[g] || trap[g]) continue;
+                int need = needGuard(g);
+                int avail = freeU[g];
+                for (int v : adj[g]) avail += freeU[v];
+                if (avail < need) continue;
+                int cover = 0;
+                for (int i : trisOf[g])
+                    if (isLeft[i]) cover++;
+                auto key = make_tuple(recycleCorner[g] ? 0 : 1, cover * 1000 / need, min(freeU[g], need), -g);
+                if (best == -1 || key > bestKey) {
+                    best = g;
+                    bestKey = key;
+                }
+            }
+            if (best == -1) break;
+            placeGuard(best, needGuard(best));
+            for (int i : trisOf[best]) covered[i] = true;
+        }
+
+        for (int i : uncovered) {
+            if (covered[i]) continue;
+            int cs[3] = {tris[i].c[0], tris[i].c[1], tris[i].c[2]};
+            sort(cs, cs + 3);
+            int g = -1;
+            for (int c : cs)
+                if (!trap[c] && (g == -1 || freeU[c] > freeU[g])) g = c;
+            if (g == -1) continue;
+            int k = min(freeU[g], needGuard(g));
+            if (k > 0) {
+                send(g, g, k);
+                for (int j : trisOf[g]) covered[j] = true;
+            }
+        }
+    }
+
+    void placeGuard(int g, int need) {
+        int k = min(freeU[g], need);
+        send(g, g, k);
+        need -= k;
+        for (int v : adj[g]) {
+            if (need == 0) break;
+            k = min(freeU[v], need);
+            if (k > 0) {
+                send(v, g, k);
+                need -= k;
+            }
+        }
+    }
+
+    // ---- 4. empty the corners of used triangles ----
+    // includes the triangles used this turn: their corners must be empty next turn anyway
+    void step4Recycle() {
+        for (int i : recycleCandidates()) {
+            const Tri &t = tris[i];
+            bool guarded = false;
+            for (int c : t.c)
+                if (have[c] > 0) guarded = true;
+            if (guarded) continue;
+            vector<int> added;
+            for (int c : t.c)
+                if (!forbidden[c]) {
+                    forbidden[c] = true;
+                    added.push_back(c);
+                }
+            if (!canLeaveAll())
+                for (int c : added) forbidden[c] = false;
+        }
+        computePathDist();
+    }
+
+    bool blocked(int h) { return forbidden[h] || trap[h]; }
+
+    bool canLeaveAll() {
+        for (int h = 0; h < n; h++)
+            if (forbidden[h] && freeU[h] > 0) {
+                bool ok = false;
+                for (int v : adj[h])
+                    if (!blocked(v)) ok = true;
+                if (!ok) return false;
+            }
+        return true;
+    }
+
+    void computePathDist() {
+        pd.assign(n, vector<int>(n, INF));
+        for (int c = 0; c < n; c++) {
+            auto &d = pd[c];
+            d[c] = 0;
+            deque<int> q{c};
+            while (!q.empty()) {
+                int u = q.front();
+                q.pop_front();
+                if (u != c && blocked(u)) continue;
+                for (int v : adj[u])
+                    if (d[v] == INF) {
+                        d[v] = d[u] + 1;
+                        q.push_back(v);
+                    }
+            }
+        }
+    }
+
+    // ---- 5. go capture triangles ----
+    // a corner is ours at the end of the turn if we stand on it with enough units,
+    // or if every neighbor of it holds more of our units than enemy units
+    bool securedOcc(int c) { return have[c] >= needCap(c); }
+    bool securedSur(int c) {
+        if (adj[c].empty()) return false;
+        for (int v : adj[c])
+            if (have[v] < needSur(v)) return false;
+        return true;
+    }
+    bool secured(int c) { return securedOcc(c) || securedSur(c); }
+
+    // cost of bringing units to house h so that it holds `need` units
+    long long fillCost(int h, int need) {
+        if (blocked(h)) return INF;
+        int deficit = need - have[h];
+        if (deficit <= 0) return 0;
+        int f = nearestFree(h);
+        if (f == -1) return INF;
+        return (long long)deficit * (pd[h][f] + 1);
+    }
+    // cost of taking corner c by surrounding it; the houses in `skip` are paid for elsewhere
+    long long surCost(int c, int s1, int s2) {
+        if (adj[c].empty()) return INF;
+        long long cost = 0;
+        for (int v : adj[c]) {
+            if (v == s1 || v == s2) continue;
+            cost += fillCost(v, needSur(v));
+            if (cost >= INF) return INF;
+        }
+        return cost;
+    }
+    // best way to take triangle i: returns cost; sur = corner index taken by surrounding (-1: none)
+    long long captureCost(int i, int &sur) {
+        const Tri &t = tris[i];
+        long long occ[3];
+        for (int k = 0; k < 3; k++) {
+            int c = t.c[k];
+            if (secured(c)) occ[k] = 0;
+            else if (trap[c] || forbidden[c]) occ[k] = INF;
+            else occ[k] = fillCost(c, needCap(c));
+        }
+        long long best = INF;
+        sur = -1;
+        if (occ[0] < INF && occ[1] < INF && occ[2] < INF) best = occ[0] + occ[1] + occ[2];
+        for (int k = 0; k < 3; k++) {
+            int a = t.c[(k + 1) % 3], b = t.c[(k + 2) % 3];
+            if (occ[(k + 1) % 3] >= INF || occ[(k + 2) % 3] >= INF) continue;
+            if (secured(t.c[k])) continue;
+            long long s = surCost(t.c[k], a, b);
+            if (s >= INF) continue;
+            long long tot = occ[(k + 1) % 3] + occ[(k + 2) % 3] + s;
+            if (tot < best) {
+                best = tot;
+                sur = k;
+            }
+        }
+        return best;
+    }
+
+    void fill(int h, int need) {
+        while (have[h] < need) {
+            int f = nearestFree(h);
+            if (f == -1) break;
+            send(f, h, 1);
+        }
+    }
+
+    void step5Capture() {
+        int T = tris.size();
+        vector<bool> isTarget(T, false);
+        for (int i = 0; i < T; i++) {
+            const Tri &t = tris[i];
+            if (t.owner != 0 && t.meCan == 1) isTarget[i] = true;
+        }
+        vector<vector<int>> nearT(T);
+        for (int i = 0; i < T; i++) {
+            vector<bool> mark(T, false);
+            for (int c : tris[i].c)
+                for (int j : trisOf[c]) mark[j] = true;
+            for (int j = 0; j < T; j++)
+                if (mark[j] && isTarget[j]) nearT[i].push_back(j);
+        }
+
+        vector<bool> picked(T, false);
+        while (true) {
+            int freeTotal = 0;
+            for (int h = 0; h < n; h++) freeTotal += freeU[h];
+            if (freeTotal <= 0) break;
+            int best = -1, bestSur = -1;
+            long long bestGain = 0, bestCost = 0;
+            for (int i = 0; i < T; i++) {
+                if (!isTarget[i] || picked[i]) continue;
+                int sur;
+                long long cost = captureCost(i, sur);
+                if (cost == 0 || cost >= INF) continue;
+                long long gain = 0;
+                const Tri &ti = tris[i];
+                for (int j : nearT[i]) {
+                    bool allAfter = true, allNow = true;
+                    for (int c : tris[j].c) {
+                        bool inI = c == ti.c[0] || c == ti.c[1] || c == ti.c[2];
+                        bool s = secured(c);
+                        if (!(s || inI)) allAfter = false;
+                        if (!s) allNow = false;
+                    }
+                    if (allAfter && !allNow) gain += tris[j].owner == 1 ? 2 : 1;
+                }
+                if (best == -1 || gain * bestCost > bestGain * cost ||
+                    (gain * bestCost == bestGain * cost && cost < bestCost)) {
+                    best = i;
+                    bestSur = sur;
+                    bestGain = gain;
+                    bestCost = cost;
+                }
+            }
+            if (best == -1) break;
+            picked[best] = true;
+            const Tri &t = tris[best];
+            for (int k = 0; k < 3; k++) {
+                int c = t.c[k];
+                if (k == bestSur || secured(c)) continue;
+                fill(c, needCap(c));
+            }
+            if (bestSur != -1) {
+                int c = t.c[bestSur];
+                if (!secured(c))
+                    for (int v : adj[c]) fill(v, needSur(v));
+            }
+        }
+    }
+
+    // ---- 6. spread the leftover units one by one ----
+    // each unit goes to the nearest house that is not ours yet, at most MAX_STACK units per house
+    void step6Leftover() {
+        vector<int> claimed(n, 0);
+        for (int h = 0; h < n; h++) {
+            while (freeU[h] > 0) {
+                int best = -1;
+                for (int x = 0; x < n; x++) {
+                    if (x == h || blocked(x) || owner(x) == 0 || pd[x][h] >= INF) continue;
+                    if (have[x] + claimed[x] >= MAX_STACK) continue;
+                    if (best == -1 || make_tuple(pd[x][h], claimed[x], ou[x]) <
+                                          make_tuple(pd[best][h], claimed[best], ou[best]))
+                        best = x;
+                }
+                if (best == -1 && blocked(h)) {
+                    for (int v : adj[h])
+                        if (!blocked(v)) {
+                            best = v;
+                            break;
+                        }
+                }
+                if (best == -1) {
+                    send(h, h, freeU[h]);  // stay
+                    break;
+                }
+                claimed[best]++;
+                send(h, best, 1);
+            }
+        }
+    }
+
+    // ---- 7. improve the first step of every unit by local search ----
+    // The plan above gives every unit a target. Here each unit picks its real step for this turn
+    // (stay or a neighbor), and each SPAWN its corner, to maximize a score of the end of the turn
+    // computed with the referee's rules (enemy units assumed to stay where they are):
+    //   triangles we hold, used triangles that become capturable again, houses we own,
+    //   enemy units we surround minus our units that get surrounded, units in danger next turn,
+    //   and the distance of each unit to its planned target (to keep the long-range plan).
+    struct Unit {
+        int from, target, at;
+    };
+    vector<Unit> units;
+    vector<int> spawnAt;  // corner index (0..2) of each SPAWN
+    vector<int> spent;    // units used by ATTACKs on each house
+    vector<bool> attacked;
+
+    int nextStep(int h, int c) {
+        auto &d = pd[c];
+        if (d[h] < INF)
+            for (int v : adj[h])
+                if (d[v] == d[h] - 1 && (v == c || !blocked(v))) return v;
+        if (blocked(h))
+            for (int v : adj[h])
+                if (!blocked(v)) return v;
+        return -1;
+    }
+
+    // first guess of the SPAWN corner: the one nearest to a capturable triangle
+    int spawnCornerFirst(int i) {
+        vector<bool> targetHouse(n, false);
+        for (auto &t : tris)
+            if (t.owner != 0 && t.meCan == 1)
+                for (int c : t.c) targetHouse[c] = true;
+        int best = -1, bestD = INF;
+        for (int k = 0; k < 3; k++) {
+            int c = tris[i].c[k];
+            if (trap[c]) continue;
+            int d = INF;
+            for (int x = 0; x < n; x++)
+                if (targetHouse[x] && dist[c][x] < d) d = dist[c][x];
+            if (best == -1 || d < bestD || (d == bestD && c < tris[i].c[best])) {
+                best = k;
+                bestD = d;
+            }
+        }
+        return best == -1 ? 0 : best;
+    }
+
+    void buildUnits() {
+        spent.assign(n, 0);
+        attacked.assign(n, false);
+        for (auto &[i, h] : attacks) {
+            for (int c : tris[i].c) spent[c]++;
+            attacked[h] = true;
+        }
+        vector<int> left(n);
+        for (int h = 0; h < n; h++) left[h] = mu[h] - spent[h];
+        units.clear();
+        for (auto &m : moves) {
+            if (left[m.first] <= 0) continue;
+            int v = nextStep(m.first, m.second);
+            if (v == -1) v = m.first;
+            left[m.first]--;
+            units.push_back({m.first, m.second, v});
+        }
+        for (int h = 0; h < n; h++)
+            for (int k = 0; k < left[h]; k++) units.push_back({h, h, h});
+        spawnAt.clear();
+        for (int i : spawns) spawnAt.push_back(spawnCornerFirst(i));
+
+        // (v6) what the enemy can do from where it is now (enemy units start where they are now, minus the
+        // ones we attack): the houses each enemy unit can reach this turn, its SPAWNs, its ATTACKs next turn
+        op0.assign(n, 0);
+        for (int h = 0; h < n; h++) op0[h] = attacked[h] ? 0 : ou[h];
+        spawnOp.assign(n, 0);
+        if (SUR_SPAWN)
+            for (auto &t : tris)
+                if (t.owner == 1)
+                    for (int c : t.c) spawnOp[c]++;
+        // opReach[v]: the most enemy units that can stand on v at the end of this turn (the ones on v and on
+        // its neighbors all step in, plus one SPAWN per enemy triangle with a corner on v)
+        opReach.assign(n, 0);
+        for (int v = 0; v < n; v++) {
+            opReach[v] = op0[v] + spawnOp[v];
+            for (int w : adj[v]) opReach[v] += op0[w];
+        }
+        // houses an enemy triangle could ATTACK next turn (enemy units on its 3 corners)
+        attackable.assign(n, false);
+        for (auto &t : tris) {
+            if (t.owner != 1) continue;
+            if (op0[t.c[0]] < 1 || op0[t.c[1]] < 1 || op0[t.c[2]] < 1) continue;
+            for (int c : t.c)
+                for (int v : adj[c]) attackable[v] = true;
+        }
+        prepFast();
+    }
+    vector<int> op0, spawnOp, opReach;
+    vector<bool> attackable;
+
+    // ---- the board evaluation of step 7 (bigger is better) ----
+    // A sum of local parts of the board at the end of this turn, with enemy units where they are now:
+    //   W_TRI    a triangle we hold, minus one the enemy holds
+    //   W_READY  a used triangle whose corners are all empty (capturable again)
+    //   W_HOUSE  a house we own
+    //   W_KILL   an enemy unit surrounded (if the enemy stays) / W_LOSS one of our units surrounded
+    //   W_NEAR   a triangle we could take next turn (each corner ours or next to one of our units)
+    //   W_SUR    one of our units on a house the enemy CAN surround this turn (surroundable)
+    //   W_ATKR   a unit above ATKR_FREE on a house an enemy triangle can ATTACK next turn
+    //   W_TRISK  a triangle we hold whose 3 corners the enemy CAN all outnumber this turn (opReach)
+    //   W_DIST   one step between a unit and its planned target (keeps the long-range plan)
+    long long evaluate() {
+        evalCount++;
+        if (!fast) return evaluateRef();
+        int my[64];
+        long long base = 0;
+        for (int h = 0; h < n; h++) my[h] = 0;
+        for (auto &u : units) {
+            my[u.at]++;
+            base -= (long long)W_DIST * dist[u.at][u.target];
+        }
+        for (size_t k = 0; k < spawns.size(); k++) my[tris[spawns[k]].c[spawnAt[k]]]++;
+        long long res = base + evalFast(my);
+        if (CHECK_EVAL) {
+            long long ref = evaluateRef();
+            if (ref != res) cerr << "CHECK_EVAL mismatch turn " << turn << " fast " << res << " ref " << ref << endl;
+        }
+        return res;
+    }
+    // the plain version of evaluate (the same score; checks the fast one, and is used on a map over 64 houses)
+    long long evaluateRef() {
+        vector<int> my(n, 0);
+        long long base = 0;
+        for (auto &u : units) {
+            my[u.at]++;
+            base -= (long long)W_DIST * dist[u.at][u.target];
+        }
+        for (size_t k = 0; k < spawns.size(); k++) my[tris[spawns[k]].c[spawnAt[k]]]++;
+        return base + evalWith(my);
+    }
+
+    // (v6) can the enemy surround our units on house h this turn? Every neighbor v of h needs my[v] + 1
+    // enemy units at the end of the turn. An enemy unit on w can end on w or on a neighbor of w, and each
+    // enemy triangle can SPAWN one unit on one of its corners. By Hall's condition it is possible when, for
+    // every set S of neighbors, the enemy units that can reach S (plus the SPAWNs on S) are at least the
+    // units S needs. (A triangle with 2 corners in S counts twice: a little too careful.)
+    bool surroundable(int h, const int *my) {
+        int k = adj[h].size();
+        if (k == 0 || k > 12) return false;
+        int need[12], sp[12];
+        vector<uint64_t> src(k);  // houses (as bits, house % 64) of the enemy units that can reach each neighbor
+        for (int i = 0; i < k; i++) {
+            int v = adj[h][i];
+            need[i] = my[v] + 1;
+            sp[i] = spawnOp[v];
+            src[i] = srcM[v];
+            if (opReach[v] < need[i]) return false;  // one neighbor alone already fails (most cases)
+        }
+        static uint64_t uni[1 << 12];
+        static int nd[1 << 12], spw[1 << 12];
+        uni[0] = 0;
+        nd[0] = spw[0] = 0;
+        for (int m = 1; m < (1 << k); m++) {
+            int i = __builtin_ctz(m), r = m & (m - 1);
+            uni[m] = uni[r] | src[i];
+            nd[m] = nd[r] + need[i];
+            spw[m] = spw[r] + sp[i];
+            if (r && sumOp(uni[m]) + spw[m] < nd[m]) return false;
+        }
+        return true;
+    }
+    int sumOp(uint64_t m) {
+        int s = 0;
+        for (; m; m &= m - 1) s += opOfBit[__builtin_ctzll(m)];
+        return s;
+    }
+
+    // (v5) the same score as evalWith, computed with 64-bit masks of houses (C++ only, for speed:
+    // more local search in the same time)
+    bool fast = false;
+    vector<uint64_t> adjM, triM, srcM;
+    int opOfBit[64];
+    uint64_t hasAdjM = 0, attackM = 0;
+    long long evalCount = 0;
+    void prepFast() {
+        fast = FAST_EVAL && n <= 64;
+        // enemy units by house bit (on a map over 64 houses, houses h and h + 64 share a bit: the Hall test
+        // is then only an estimate; such maps do not occur, there are at most 50 houses)
+        for (int b = 0; b < 64; b++) opOfBit[b] = 0;
+        for (int v = 0; v < n; v++) opOfBit[v & 63] += op0[v];
+        srcM.assign(n, 0);
+        for (int v = 0; v < n; v++) {
+            if (op0[v] > 0) srcM[v] |= 1ULL << (v & 63);
+            for (int w : adj[v])
+                if (op0[w] > 0) srcM[v] |= 1ULL << (w & 63);
+        }
+        if (!fast) return;
+        adjM.assign(n, 0);
+        hasAdjM = 0;
+        for (int h = 0; h < n; h++) {
+            for (int v : adj[h]) adjM[h] |= 1ULL << v;
+            if (!adj[h].empty()) hasAdjM |= 1ULL << h;
+        }
+        triM.assign(tris.size(), 0);
+        for (size_t i = 0; i < tris.size(); i++)
+            for (int c : tris[i].c) triM[i] |= 1ULL << c;
+        attackM = 0;
+        for (int h = 0; h < n; h++)
+            if (attackable[h]) attackM |= 1ULL << h;
+    }
+    long long evalFast(const int *my) {
+        const int *op = op0.data();
+        // surrounded units die (once per turn)
+        uint64_t advMe = 0, advOp = 0;
+        for (int h = 0; h < n; h++) {
+            if (my[h] > op[h]) advMe |= 1ULL << h;
+            else if (op[h] > my[h]) advOp |= 1ULL << h;
+        }
+        int my2[64], op2[64];
+        int lost = 0, killed = 0;
+        for (int h = 0; h < n; h++) {
+            my2[h] = my[h];
+            op2[h] = op[h];
+            if (!((hasAdjM >> h) & 1)) continue;
+            uint64_t a = adjM[h];
+            if (my[h] > 0 && (a & ~advOp) == 0) {
+                lost += my[h];
+                my2[h] = 0;
+            }
+            if (op[h] > 0 && (a & ~advMe) == 0) {
+                killed += op[h];
+                op2[h] = 0;
+            }
+        }
+        // house owners after that
+        uint64_t adv2Me = 0, adv2Op = 0, occMe = 0, occOp = 0;
+        for (int h = 0; h < n; h++) {
+            if (my2[h] > op2[h]) adv2Me |= 1ULL << h;
+            else if (op2[h] > my2[h]) adv2Op |= 1ULL << h;
+            if (my2[h] > 0) occMe |= 1ULL << h;
+            if (op2[h] > 0) occOp |= 1ULL << h;
+        }
+        uint64_t own0 = 0, own1 = 0;
+        for (int h = 0; h < n; h++) {
+            uint64_t bit = 1ULL << h;
+            if (hasAdjM & bit) {
+                uint64_t a = adjM[h];
+                if ((a & ~adv2Me) == 0) {
+                    own0 |= bit;
+                    continue;
+                }
+                if ((a & ~adv2Op) == 0) {
+                    own1 |= bit;
+                    continue;
+                }
+            }
+            if (adv2Me & bit) own0 |= bit;
+            else if (adv2Op & bit) own1 |= bit;
+        }
+        int houses = __builtin_popcountll(own0);
+        // (v6) corners the enemy can outnumber this turn: opReach[c] > our units on c
+        uint64_t contM = 0;
+        if (W_TRISK > 0)
+            for (int h = 0; h < n; h++)
+                if (opReach[h] > my2[h]) contM |= 1ULL << h;
+        // triangles
+        int held = 0, ready = 0, theirs = 0, nearTri = 0, triRisk = 0;
+        for (int i = 0; i < (int)tris.size(); i++) {
+            const Tri &t = tris[i];
+            uint64_t tm = triM[i];
+            int owner = usedTri[i] ? -1 : t.owner;
+            bool meCan = usedTri[i] ? false : t.meCan == 1;
+            bool emptyMe = (tm & occMe) == 0;
+            bool emptyOp = (tm & occOp) == 0;
+            bool canMe = owner != -1 ? owner != 0 : (meCan || emptyMe);
+            bool canOp = owner != -1 ? owner != 1 : (t.opCan == 1 || emptyOp);
+            int o = owner;
+            if (canMe && (tm & ~own0) == 0) o = 0;
+            if (canOp && (tm & ~own1) == 0) o = 1;
+            if (o == 0) {
+                held++;
+                if (W_TRISK > 0 && (tm & ~contM) == 0) triRisk++;
+            } else if (o == 1) theirs++;
+            else if (!meCan && emptyMe) ready++;
+            // can we take it next turn? every corner ours already, or one of our units next to it
+            if (W_NEAR > 0 && o != 0 && (canMe || emptyMe)) {
+                bool near = true;
+                int missing = 0;
+                for (int c : t.c) {
+                    if ((own0 >> c) & 1) continue;
+                    if (++missing > NEAR_MISSING || (adjM[c] & occMe) == 0) {
+                        near = false;
+                        break;
+                    }
+                }
+                if (near) nearTri++;
+            }
+        }
+        // (v5) units the enemy could surround, one enemy group per neighbor (off in v6)
+        int risky = 0;
+        if (W_RISK > 0) {
+            int mx[64];
+            for (int v = 0; v < n; v++) {
+                int m = 0;
+                for (int w : adj[v]) m = max(m, op2[w]);
+                mx[v] = m;
+            }
+            for (int h = 0; h < n; h++) {
+                if (my2[h] == 0 || adj[h].empty()) continue;
+                bool all = true;
+                for (int v : adj[h])
+                    if (!(op2[v] + mx[v] > my2[v])) {
+                        all = false;
+                        break;
+                    }
+                if (all) risky += my2[h];
+            }
+        }
+        // (v6) units the enemy can surround this turn
+        int sur = 0;
+        if (W_SUR > 0)
+            for (int h = 0; h < n; h++)
+                if (my2[h] > 0 && surroundable(h, my)) sur += my2[h];
+        // ATTACK next turn: a stack next to an enemy triangle that can attack loses everything
+        int exposed = 0;
+        if (W_ATKR > 0)
+            for (uint64_t m = attackM; m; m &= m - 1) {
+                int h = __builtin_ctzll(m);
+                if (my2[h] > ATKR_FREE) exposed += my2[h] - ATKR_FREE;
+            }
+        return (long long)W_TRI * (held - theirs) + (long long)W_READY * ready + (long long)W_HOUSE * houses +
+               (long long)W_KILL * killed - (long long)W_LOSS * lost + (long long)W_NEAR * nearTri -
+               (long long)W_RISK * risky - (long long)W_SUR * sur - (long long)W_ATKR * exposed -
+               (long long)W_TRISK * triRisk;
+    }
+
+    long long evalWith(const vector<int> &my) {
+        const vector<int> &op = op0;
+        // surrounded units die (once per turn)
+        vector<char> advMe(n), advOp(n);
+        for (int h = 0; h < n; h++) {
+            advMe[h] = my[h] > op[h];
+            advOp[h] = op[h] > my[h];
+        }
+        int lost = 0, killed = 0;
+        vector<int> my2 = my, op2 = op;
+        for (int h = 0; h < n; h++) {
+            if (adj[h].empty()) continue;
+            bool allOp = true, allMe = true;
+            for (int v : adj[h]) {
+                if (!advOp[v]) allOp = false;
+                if (!advMe[v]) allMe = false;
+            }
+            if (my[h] > 0 && allOp) {
+                lost += my[h];
+                my2[h] = 0;
+            }
+            if (op[h] > 0 && allMe) {
+                killed += op[h];
+                op2[h] = 0;
+            }
+        }
+        // house owners after that
+        vector<int> own(n, -1);
+        int houses = 0;
+        for (int h = 0; h < n; h++) {
+            int o = -1;
+            if (!adj[h].empty()) {
+                bool allMe = true, allOp = true;
+                for (int v : adj[h]) {
+                    if (!(my2[v] > op2[v])) allMe = false;
+                    if (!(op2[v] > my2[v])) allOp = false;
+                }
+                if (allMe) o = 0;
+                else if (allOp) o = 1;
+            }
+            if (o == -1) {
+                if (my2[h] > op2[h]) o = 0;
+                else if (op2[h] > my2[h]) o = 1;
+            }
+            own[h] = o;
+            if (o == 0) houses++;
+        }
+        // triangles
+        int held = 0, ready = 0, theirs = 0, nearTri = 0, triRisk = 0;
+        for (int i = 0; i < (int)tris.size(); i++) {
+            const Tri &t = tris[i];
+            int owner = usedTri[i] ? -1 : t.owner;
+            bool meCan = usedTri[i] ? false : t.meCan == 1;
+            bool emptyMe = my2[t.c[0]] == 0 && my2[t.c[1]] == 0 && my2[t.c[2]] == 0;
+            bool emptyOp = op2[t.c[0]] == 0 && op2[t.c[1]] == 0 && op2[t.c[2]] == 0;
+            bool canMe = owner != -1 ? owner != 0 : (meCan || emptyMe);
+            bool canOp = owner != -1 ? owner != 1 : (t.opCan == 1 || emptyOp);
+            bool allMe = own[t.c[0]] == 0 && own[t.c[1]] == 0 && own[t.c[2]] == 0;
+            bool allOp = own[t.c[0]] == 1 && own[t.c[1]] == 1 && own[t.c[2]] == 1;
+            int o = owner;
+            if (canMe && allMe) o = 0;
+            if (canOp && allOp) o = 1;
+            if (o == 0) {
+                held++;
+                // (v6) the enemy can outnumber all 3 corners this turn
+                if (W_TRISK > 0 && opReach[t.c[0]] > my2[t.c[0]] && opReach[t.c[1]] > my2[t.c[1]] &&
+                    opReach[t.c[2]] > my2[t.c[2]])
+                    triRisk++;
+            } else if (o == 1) theirs++;
+            else if (!meCan && emptyMe) ready++;
+            // can we take it next turn? every corner ours already, or one of our units next to it
+            if (W_NEAR > 0 && o != 0 && (canMe || emptyMe)) {
+                bool near = true;
+                int missing = 0;
+                for (int c : t.c) {
+                    if (own[c] == 0) continue;
+                    if (++missing > NEAR_MISSING) {
+                        near = false;
+                        break;
+                    }
+                    bool any = false;
+                    for (int v : adj[c])
+                        if (my2[v] > 0) {
+                            any = true;
+                            break;
+                        }
+                    if (!any) {
+                        near = false;
+                        break;
+                    }
+                }
+                if (near) nearTri++;
+            }
+        }
+        // (v5) units the enemy could surround, one enemy group per neighbor (off in v6)
+        int risky = 0;
+        if (W_RISK > 0)
+            for (int h = 0; h < n; h++) {
+                if (my2[h] == 0 || adj[h].empty()) continue;
+                bool all = true;
+                for (int v : adj[h]) {
+                    int mx = 0;
+                    for (int w : adj[v]) mx = max(mx, op2[w]);
+                    if (!(op2[v] + mx > my2[v])) {
+                        all = false;
+                        break;
+                    }
+                }
+                if (all) risky += my2[h];
+            }
+        // (v6) units the enemy can surround this turn
+        int sur = 0;
+        if (W_SUR > 0)
+            for (int h = 0; h < n; h++)
+                if (my2[h] > 0 && surroundable(h, my.data())) sur += my2[h];
+        // ATTACK next turn: a stack next to an enemy triangle that can attack loses everything
+        int exposed = 0;
+        if (W_ATKR > 0)
+            for (int h = 0; h < n; h++)
+                if (attackable[h] && my2[h] > ATKR_FREE) exposed += my2[h] - ATKR_FREE;
+        return (long long)W_TRI * (held - theirs) + (long long)W_READY * ready + (long long)W_HOUSE * houses +
+               (long long)W_KILL * killed - (long long)W_LOSS * lost + (long long)W_NEAR * nearTri -
+               (long long)W_RISK * risky - (long long)W_SUR * sur - (long long)W_ATKR * exposed -
+               (long long)W_TRISK * triRisk;
+    }
+
+    void step7Refine(chrono::steady_clock::time_point deadline) {
+        long long cur = sweep(deadline);
+        // then, until the time is up: change 2 or 3 units at once (moves that only pay off together,
+        // like holding all the neighbors of a corner); keep the change if the score goes up
+        if (units.empty()) return;
+        mt19937 rng(12345 + turn);
+        int iter = 0;
+        while (true) {
+            if ((iter++ & 15) == 0 && chrono::steady_clock::now() >= deadline) break;
+            int k = 2 + (int)(rng() % 2);
+            vector<pair<int, int>> undo;
+            for (int j = 0; j < k; j++) {
+                int ui = rng() % units.size();
+                Unit &u = units[ui];
+                int opt = rng() % (adj[u.from].size() + 1);
+                undo.push_back({ui, u.at});
+                u.at = opt == 0 ? u.from : adj[u.from][opt - 1];
+            }
+            long long s = evaluate();
+            if (s > cur) {
+                cur = sweep(deadline);
+            } else {
+                for (int j = (int)undo.size() - 1; j >= 0; j--) units[undo[j].first].at = undo[j].second;
+            }
+        }
+    }
+
+    // single changes until none raises the score; returns the score
+    long long sweep(chrono::steady_clock::time_point deadline) {
+        long long cur = evaluate();
+        bool improved = true;
+        // (v5) units with the same start, target and step are interchangeable: once one of them found no
+        // better step, the others would not either (until something changes), so they are skipped
+        vector<array<int, 3>> tried;
+        while (improved && chrono::steady_clock::now() < deadline) {
+            improved = false;
+            tried.clear();
+            for (size_t k = 0; k < units.size(); k++) {
+                Unit &u = units[k];
+                array<int, 3> key{u.from, u.target, u.at};
+                if (find(tried.begin(), tried.end(), key) != tried.end()) continue;
+                int keep = u.at;
+                int bestAt = keep;
+                long long best = cur;
+                vector<int> opts{u.from};
+                for (int v : adj[u.from]) opts.push_back(v);
+                for (int v : opts) {
+                    if (v == keep) continue;
+                    u.at = v;
+                    long long s = evaluate();
+                    if (s > best) {
+                        best = s;
+                        bestAt = v;
+                    }
+                }
+                u.at = bestAt;
+                if (bestAt != keep) {
+                    cur = best;
+                    improved = true;
+                    tried.clear();
+                } else {
+                    tried.push_back(key);
+                }
+                if ((k & 7) == 7 && chrono::steady_clock::now() >= deadline) break;
+            }
+            for (size_t k = 0; k < spawns.size(); k++) {
+                int keep = spawnAt[k], bestAt = keep;
+                long long best = cur;
+                for (int c = 0; c < 3; c++) {
+                    if (c == keep) continue;
+                    spawnAt[k] = c;
+                    long long s = evaluate();
+                    if (s > best) {
+                        best = s;
+                        bestAt = c;
+                    }
+                }
+                spawnAt[k] = bestAt;
+                if (bestAt != keep) {
+                    cur = best;
+                    improved = true;
+                    tried.clear();
+                }
+            }
+        }
+        return cur;
+    }
+
+    // ---- 8. commands ----
+    vector<string> step8Commands() {
+        vector<string> cmds;
+        vector<pair<pair<int, int>, int>> agg;
+        map<pair<int, int>, int> index;
+        for (auto &u : units) {
+            if (u.at == u.from) continue;
+            pair<int, int> key = {u.from, u.at};
+            auto it = index.find(key);
+            if (it == index.end()) {
+                index[key] = agg.size();
+                agg.push_back({key, 1});
+            } else {
+                agg[it->second].second++;
+            }
+        }
+        for (auto &a : agg)
+            cmds.push_back("MOVE " + to_string(a.first.first) + " " + to_string(a.first.second) + " " +
+                           to_string(a.second));
+        for (auto &[i, h] : attacks) {
+            const Tri &t = tris[i];
+            cmds.push_back("ATTACK " + to_string(t.c[0]) + " " + to_string(t.c[1]) + " " + to_string(t.c[2]) + " " +
+                           to_string(h));
+        }
+        for (size_t k = 0; k < spawns.size(); k++) {
+            const Tri &t = tris[spawns[k]];
+            int a = spawnAt[k];
+            cmds.push_back("SPAWN " + to_string(t.c[a]) + " " + to_string(t.c[(a + 1) % 3]) + " " +
+                           to_string(t.c[(a + 2) % 3]));
+        }
+        return cmds;
+    }
+};
+
+static long long T_PLAN = 0, T_REFINE = 0;  // TIME_LOG: microseconds in steps 1-6 / step 7
+
+// plan our turn using the time until `deadline` (v6: no prediction of the enemy)
+static Game planTurn(const Input &in, int turn, chrono::steady_clock::time_point deadline) {
+    auto t0 = chrono::steady_clock::now();
+    Game g;
+    g.init(in, turn, false);
+    g.step1Attacks();
+    g.step2ChooseSpawns();
+    g.step3Guards();
+    g.step4Recycle();
+    g.step5Capture();
+    g.step6Leftover();
+    g.buildUnits();
+    auto t1 = chrono::steady_clock::now();
+    g.step7Refine(deadline);
+    if (TIME_LOG) {
+        T_PLAN += chrono::duration_cast<chrono::microseconds>(t1 - t0).count();
+        T_REFINE += chrono::duration_cast<chrono::microseconds>(chrono::steady_clock::now() - t1).count();
+    }
+    return g;
+}
+
+int main(int argc, char **argv) {
+    ios::sync_with_stdio(false);
+    // local tests only: NAME=VALUE overrides a weight (the submitted bot gets no arguments)
+    map<string, int *> knobs = {{"W_TRI", &W_TRI},   {"W_READY", &W_READY}, {"W_HOUSE", &W_HOUSE},
+                                {"W_KILL", &W_KILL}, {"W_LOSS", &W_LOSS},   {"W_RISK", &W_RISK},
+                                {"W_DIST", &W_DIST}, {"SEARCH_MS", &SEARCH_MS}, {"TIME_SCALE", &TIME_SCALE}, {"W_ATKR", &W_ATKR},
+                                {"RECYCLE_COST", &RECYCLE_COST}, {"RISKY_COST", &RISKY_COST}, {"UNIT_GAIN_DIV", &UNIT_GAIN_DIV},
+                                {"DEMAND_MUL", &DEMAND_MUL}, {"ATTACK_MIN", &ATTACK_MIN}, {"MAX_STACK", &MAX_STACK}, {"W_NEAR", &W_NEAR}, {"CAP_THREAT", &CAP_THREAT},
+                                {"TIME_LOG", &TIME_LOG}, {"NEAR_MISSING", &NEAR_MISSING},
+                                {"W_SUR", &W_SUR}, {"SUR_SPAWN", &SUR_SPAWN}, {"W_TRISK", &W_TRISK}, {"ATKR_FREE", &ATKR_FREE},
+                                {"SAFE_DIST", &SAFE_DIST}, {"CHECK_EVAL", &CHECK_EVAL}, {"FAST_EVAL", &FAST_EVAL}};
+    for (int i = 1; i < argc; i++) {
+        string a = argv[i];
+        size_t eq = a.find('=');
+        if (eq != string::npos && knobs.count(a.substr(0, eq))) *knobs[a.substr(0, eq)] = stoi(a.substr(eq + 1));
+    }
+    int n;
+    cin >> n;
+    for (int i = 0; i < n; i++) {
+        int id, x, y;
+        cin >> id >> x >> y;
+    }
+    int turn = 0;
+    while (true) {
+        turn++;
+        Input in;
+        if (!in.read(n)) return 0;
+        auto start = chrono::steady_clock::now();
+        long long budget = (long long)(turn == 1 ? 400 : SEARCH_MS) * 10 * TIME_SCALE;  // microseconds
+        // 1-7. plan our turn
+        Game g = planTurn(in, turn, start + chrono::microseconds(budget));
+        vector<string> cmds = g.step8Commands();
+        string out;
+        for (size_t i = 0; i < cmds.size(); i++) out += (i ? ";" : "") + cmds[i];
+        cout << (out.empty() ? "WAIT" : out) << endl;
+        if (TIME_LOG) {
+            auto plan = chrono::duration_cast<chrono::milliseconds>(chrono::steady_clock::now() - start).count();
+            cerr << "turn " << turn << " ms " << plan << " units " << g.units.size() << " evals " << g.evalCount << " plan_us " << T_PLAN << " refine_us " << T_REFINE << endl;
+            T_PLAN = T_REFINE = 0;
+        }
+    }
+}
