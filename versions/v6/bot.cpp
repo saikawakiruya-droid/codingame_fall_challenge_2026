@@ -45,7 +45,7 @@ static int W_RISK = 0;    // (v5, off in v6: replaced by W_SUR) a unit the enemy
 // (and its SPAWNs), every neighbor of the house can get more enemy units than ours (Hall's condition)
 static int W_SUR = 2;
 static int SUR_SPAWN = 1;  // the enemy SPAWNs count in W_SUR (one unit per enemy triangle, on one of its corners)
-static int W_TRISK = 0;    // (v6) a triangle we hold whose 3 corners the enemy can all outnumber this turn
+static int W_TRISK = 0;    // (v6) a triangle we hold whose 3 corners the enemy can all outnumber this turn (tested, not better: 0)
 static int ATKR_FREE = 2;  // W_ATKR counts the units above this many on a house an enemy triangle can ATTACK
 static int W_ATKR = 3;    // one unit above 2 in a house an enemy triangle could ATTACK next turn
 static int W_NEAR = 1;    // a triangle we could take next turn (each corner ours or next to our unit)
@@ -626,11 +626,8 @@ struct Game {
 
     // ---- 7. improve the first step of every unit by local search ----
     // The plan above gives every unit a target. Here each unit picks its real step for this turn
-    // (stay or a neighbor), and each SPAWN its corner, to maximize a score of the end of the turn
-    // computed with the referee's rules (enemy units assumed to stay where they are):
-    //   triangles we hold, used triangles that become capturable again, houses we own,
-    //   enemy units we surround minus our units that get surrounded, units in danger next turn,
-    //   and the distance of each unit to its planned target (to keep the long-range plan).
+    // (stay or a neighbor), and each SPAWN its corner, to maximize the board evaluation of the end of the
+    // turn (evaluate below: enemy units where they are now, plus what they can do from there)
     struct Unit {
         int from, target, at;
     };
