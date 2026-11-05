@@ -42,18 +42,20 @@ static int W_ATKR = 3;    // one unit above 2 in a house an enemy triangle could
 static int W_NEAR = 1;    // a triangle we could take next turn (each corner ours or next to our unit)
 static int NEAR_MISSING = 2;  // W_NEAR counts triangles with at most this many corners not ours yet
 static int CAP_THREAT = 1;  // 1: units sent to a corner also match the enemy units next to it
-static int W_DIST = 2;    // one step between a unit and its planned target
-static int SEARCH_MS = 30;
+static int W_DIST = 1;    // one step between a unit and its planned target
+static int SEARCH_MS = 40;
 static int TIME_SCALE = 100;  // local tests: percent of every time budget (12 = about the compute of CodinGame)
 // (B-9) prediction depth: depth 0 assumes the enemy stays; depth d predicts the enemy as a player of
 // every depth k < d (the enemy of depth k predicts us with depth k - 1, and so on), and scores the end
 // of the turn against each prediction with weight WPk (x10, against 10 for "the enemy stays")
-static int PRED_DEPTH = 3;
+static int PRED_DEPTH = 2;
 static int WP0 = 30, WP1 = 30, WP2 = 30;
 static int TIME_LOG = 0;   // local tests: print the time of each turn to stderr
 static int PRED_SHARE = 30; // percent of the time budget used to predict the enemy
 static int W_UNSAFE = 0;    // (G-24) a unit on a house with no neighbor that stays ours whatever the enemy does
 static int UNSAFE_SPAWN = 1; // G-24: the worst case counts the SPAWNs of enemy triangles too
+static int ATKR_PRED = 1;    // (B-6) also count W_ATKR on the predicted boards: our stacks next to an enemy triangle
+                             // whose 3 corners hold predicted enemy units (it can ATTACK them next turn)
 static int CHECK_EVAL = 0;   // local tests: also compute the plain evaluate and report a different score
 static int FAST_EVAL = 1;    // local tests: 0 uses only the plain evaluate (to compare the speed)
 
@@ -762,7 +764,9 @@ struct Game {
         else {
             // predictions equal to "the enemy stays" (or to each other) are scored once (the same sum)
             long long r = s * 10 + (long long)wSame * (s - riskPart);
-            for (auto &[w, p] : distinctPreds) r += (long long)w * evalFast(my, p.data(), false, nullptr);
+            for (size_t k = 0; k < distinctPreds.size(); k++)
+                r += (long long)distinctPreds[k].first *
+                     evalFast(my, distinctPreds[k].second.data(), false, nullptr, predAtk[k]);
             res = base * wsumPreds + r;
         }
         if (CHECK_EVAL) {
@@ -818,15 +822,17 @@ struct Game {
     int wSame = 0;
     long long wsumPreds = 10;
     vector<pair<int, vector<int>>> distinctPreds;
+    vector<uint64_t> predAtk;  // (B-6) houses an enemy triangle could ATTACK next turn, on each predicted board
     void groupPreds() {
         wSame = 0;
         wsumPreds = 10;
         distinctPreds.clear();
+        predAtk.clear();
         vector<int> op(n);
         for (int h = 0; h < n; h++) op[h] = attacked[h] ? 0 : ou[h];
         for (auto &[w, p] : preds) {
             wsumPreds += w;
-            if (p == op) {
+            if (p == op && !(ATKR_PRED && W_ATKR > 0)) {
                 wSame += w;
                 continue;
             }
@@ -839,8 +845,19 @@ struct Game {
                 }
             if (!merged) distinctPreds.push_back({w, p});
         }
+        for (auto &dp : distinctPreds) {
+            uint64_t m = 0;
+            if (ATKR_PRED && fast)
+                for (auto &t : tris) {
+                    if (t.owner != 1) continue;
+                    const vector<int> &q = dp.second;
+                    if (q[t.c[0]] < 1 || q[t.c[1]] < 1 || q[t.c[2]] < 1) continue;
+                    for (int c : t.c) m |= adjM[c];
+                }
+            predAtk.push_back(m);
+        }
     }
-    long long evalFast(const int *my, const int *op, bool withRisk, long long *riskOut) {
+    long long evalFast(const int *my, const int *op, bool withRisk, long long *riskOut, uint64_t atkMask = 0) {
         // surrounded units die (once per turn)
         uint64_t advMe = 0, advOp = 0;
         for (int h = 0; h < n; h++) {
@@ -969,8 +986,8 @@ struct Game {
             }
         // ATTACK next turn: a stack next to an enemy triangle that can attack loses everything
         int exposed = 0;
-        if (withRisk && W_ATKR > 0)
-            for (uint64_t m = attackM; m; m &= m - 1) {
+        if (W_ATKR > 0 && (withRisk || atkMask))
+            for (uint64_t m = withRisk ? attackM : atkMask; m; m &= m - 1) {
                 int h = __builtin_ctzll(m);
                 if (my2[h] > 2) exposed += my2[h] - 2;
             }
@@ -1320,7 +1337,7 @@ int main(int argc, char **argv) {
                                 {"DEMAND_MUL", &DEMAND_MUL}, {"ATTACK_MIN", &ATTACK_MIN}, {"MAX_STACK", &MAX_STACK}, {"W_NEAR", &W_NEAR}, {"CAP_THREAT", &CAP_THREAT},
                                 {"PRED_SHARE", &PRED_SHARE}, {"TIME_LOG", &TIME_LOG}, {"NEAR_MISSING", &NEAR_MISSING},
                                 {"W_UNSAFE", &W_UNSAFE}, {"UNSAFE_SPAWN", &UNSAFE_SPAWN},
-                                {"PRED_DEPTH", &PRED_DEPTH}, {"SAFE_DIST", &SAFE_DIST}, {"CHECK_EVAL", &CHECK_EVAL}, {"FAST_EVAL", &FAST_EVAL}, {"WP0", &WP0}, {"WP1", &WP1}, {"WP2", &WP2}};
+                                {"PRED_DEPTH", &PRED_DEPTH}, {"SAFE_DIST", &SAFE_DIST}, {"CHECK_EVAL", &CHECK_EVAL}, {"ATKR_PRED", &ATKR_PRED}, {"FAST_EVAL", &FAST_EVAL}, {"WP0", &WP0}, {"WP1", &WP1}, {"WP2", &WP2}};
     for (int i = 1; i < argc; i++) {
         string a = argv[i];
         size_t eq = a.find('=');
