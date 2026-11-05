@@ -14,6 +14,8 @@
     me           自分の側
     0 / 1        座席の番号
     名前の一部   agents 行の名前(sim match のログでは A / B、sim play ではコマンド)に含まれる文字列
+--agent N: CodinGame のログのうち、自分の agent_id が N のものだけ(提出したリーグごとに agent_id が変わる。Gold の v4 は 6849502)
+--result win|loss: 選んだプレイヤーの勝ち / 負けの試合だけ(負けた試合の特徴を見る時)
 --group: 選んだプレイヤーの名前ごとにまとめる(既定は --player top / me の時 on)
 
 出す数字(1試合平均。「Tn」はターン n):
@@ -26,7 +28,9 @@
     取得時の角 3 / 2 / 0-1        新しく持った三角形の、次のターン開始時に自分のユニットがいる角の数の割合
     家/ユニット        ユニットのいる家の数 ÷ ユニット数(ターン5以降。1 に近いほど 1体ずつ散らしている)
     失った / 倒した    囲まれて消えた自分のユニット / 囲んで消した相手のユニット(summary の surrounded)
-    ATTACK、エラー     ATTACK コマンドの数、却下などのエラー行の数
+    ATTACK(回/倒した体数)、ADD_PATH、REMOVE_PATH   各コマンドの数(1試合平均)。ATTACK は倒した相手のユニット数も
+    エラー             summary の「$N: ...」行の数(Command not available などの却下、時間切れ、終了の理由を含む)
+    表の後に「コマンドを1回以上使った試合」の数と、勝ち・負け別の終わり方(負けた側の理由)・終わったターンの分布を出す
     応答 ms            --shadow の bot の 1ターンの応答時間(平均 / 最大)
 """
 
@@ -35,6 +39,7 @@ import csv
 import fnmatch
 import io
 import os
+import re
 import sys
 from collections import defaultdict
 
@@ -103,7 +108,7 @@ def game_stats(turns):
     mv = mv1 = 0
     c3 = c2 = c01 = 0
     houses = units = 0
-    lost = killed = attacks = errors = 0
+    lost = killed = attacks = adds = removes = errors = atk_units = 0
     ms = []
     for r in turns:
         t = int(r["turn"])
@@ -132,13 +137,16 @@ def game_stats(turns):
         lost += int(r["lost"])
         killed += int(r["killed"])
         attacks += int(r["attacks"])
+        atk_units += int(r["attacked_units"])
+        adds += int(r["add_paths"])
+        removes += int(r["remove_paths"])
         errors += int(r["errors"])
         if r.get("shadow_ms"):
             ms.append(float(r["shadow_ms"]))
     for m in CAP:
         caps.setdefault(m, cum)
     g.update(caps=caps, sp10=sp10, sp=sp, moves_at=moves_at, units_at=units_at, owned_at=owned_at, mv=mv, mv1=mv1,
-             corners=(c3, c2, c01), houses=houses, units=units, lost=lost, killed=killed, attacks=attacks,
+             corners=(c3, c2, c01), houses=houses, units=units, lost=lost, killed=killed, attacks=attacks, adds=adds, removes=removes, atk_units=atk_units,
              errors=errors, ms=ms)
     return g
 
@@ -150,7 +158,7 @@ def avg_at(gs, key, t):
 
 def table(groups):
     head = ("| group | 試合 | 勝率 | 取得 T3/T5/T8/T10 | SPAWN T10 / 全体 | MOVE T1/T4/T8/T12 | 1体 MOVE | "
-            "ユニット T6/T12 | 三角形 T12 | 取得時の角 3/2/0-1 | 家/ユニット | 失った / 倒した | ATTACK | エラー | ターン | 応答 ms |")
+            "ユニット T6/T12 | 三角形 T12 | 取得時の角 3/2/0-1 | 家/ユニット | 失った / 倒した | ATTACK(回/倒した体数) | ADD_PATH | REMOVE_PATH | エラー | ターン | 応答 ms |")
     out = [head, "|" + "---|" * (head.count("|") - 1)]
     for name, gs in sorted(groups.items()):
         n = len(gs)
@@ -169,8 +177,57 @@ def table(groups):
                    f"{sum(g['sp10'] for g in gs) / n:.1f} / {sum(g['sp'] for g in gs) / n:.1f} | {mv} | {one} | "
                    f"{avg_at(gs, 'units_at', 6)}/{avg_at(gs, 'units_at', 12)} | {avg_at(gs, 'owned_at', 12)} | "
                    f"{corners} | {hu} | {sum(g['lost'] for g in gs) / n:.1f} / {sum(g['killed'] for g in gs) / n:.1f} | "
-                   f"{sum(g['attacks'] for g in gs) / n:.1f} | {sum(g['errors'] for g in gs) / n:.1f} | "
+                   f"{sum(g['attacks'] for g in gs) / n:.1f}/{sum(g['atk_units'] for g in gs) / n:.1f} | {sum(g['adds'] for g in gs) / n:.1f} | "
+                   f"{sum(g['removes'] for g in gs) / n:.1f} | {sum(g['errors'] for g in gs) / n:.1f} | "
                    f"{sum(g['turns'] for g in gs) / n:.1f} | {msx} |")
+    return "\n".join(out)
+
+
+def me_agent(path):
+    """CodinGame のログの「(me, agent_id N」の N(提出ごとにリーグが変わると別の値)。無ければ None。"""
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            m = re.search(r"\(me, agent_id (\d+)", line)
+            if m:
+                return int(m.group(1))
+            if line.startswith("frame"):
+                break
+    return None
+
+
+END_REASONS = (("is dominated", "80%支配された"), ("can't score any more points", "得点不能"),
+               ("no units or triangles left", "全滅"), ("timeout", "時間切れ"))
+
+
+def end_reason(path):
+    """ログの最後から (負けた席 or None, 終わり方)。200ターンまで続いて点数で決まったら (None, '200ターン')。"""
+    with open(path, encoding="utf-8", errors="replace") as f:
+        tail = f.read()[-3000:]
+    for m in re.finditer(r"\$(\d)(?::| )\s*([^\n]*)", tail):
+        for key, jp in END_REASONS:
+            if key in m.group(2):
+                return int(m.group(1)), jp
+    return None, "200ターン"
+
+
+def reason_table(per, paths_by_name):
+    """選んだプレイヤーの勝ち・負けごとの、終わり方(負けた側の理由)と、終わったターンの分布。"""
+    cnt = defaultdict(lambda: defaultdict(int))
+    ends = defaultdict(list)
+    for (f, p), turns in per.items():
+        win = turns[0]["result"] == "win"
+        loser, why = end_reason(paths_by_name[f])
+        k = "勝ち" if win else "負け"
+        cnt[k][why] += 1
+        ends[k].append(int(turns[0]["end_turn"]))
+    out = []
+    for k in ("勝ち", "負け"):
+        if cnt[k]:
+            e = sorted(ends[k])
+            q = lambda x: e[min(len(e) - 1, int(x * len(e)))]
+            out.append(f"- {k} {sum(cnt[k].values())}(負けた側の理由): "
+                       + "、".join(f"{w} {n}" for w, n in sorted(cnt[k].items(), key=lambda x: -x[1]))
+                       + f"。終わったターン 平均 {sum(e) / len(e):.0f}、四分位 {q(0.25)}/{q(0.5)}/{q(0.75)}、最大 {e[-1]}")
     return "\n".join(out)
 
 
@@ -194,11 +251,15 @@ def main():
     ap.add_argument("--glob", default="*", help="フォルダの中のファイル名で絞る(例: test_*_v2.log)")
     ap.add_argument("--league", type=int, default=0, help="リーグを指定(既定: ログから推定)")
     ap.add_argument("--shadow", default="", help="同じ盤面で応答時間を測る bot(v3 / current / path.cpp)")
+    ap.add_argument("--result", choices=("win", "loss"), default="", help="選んだプレイヤーの勝ち / 負けの試合だけ")
+    ap.add_argument("--agent", type=int, default=0, help="CodinGame のログのうち、自分の agent_id がこれのものだけ(Gold は 6849502)")
     ap.add_argument("--csv", default="", help="1ターン1行の数字を保存するファイル")
     ap.add_argument("--boards", action="store_true", help="各ターン開始時の盤面と両者の手も出す(標準エラー)")
     args = ap.parse_args()
     simlib.check_wsl()
     paths = expand(args.paths or [simlib.logs_dir()], args.glob)
+    if args.agent:
+        paths = [p for p in paths if me_agent(p) == args.agent]
     if not paths:
         sys.exit("ログが無い")
     shadow = simlib.resolve_bot(args.shadow).command() if args.shadow else None
@@ -214,6 +275,8 @@ def main():
     for r in rows:
         if (r["file"], int(r["player"])) in keep:
             per[(r["file"], int(r["player"]))].append(r)
+    if args.result:
+        per = {k: v for k, v in per.items() if (v[0]["result"] == "win") == (args.result == "win")}
     group = args.group or args.player in ("top", "me")
     groups = defaultdict(list)
     for (f, p), turns in per.items():
@@ -227,6 +290,16 @@ def main():
         groups["(全体)"] = [g for gs in list(groups.values()) for g in gs]
     print(f"{len(paths)} ログ、選んだプレイヤー: {args.player}")
     print(table(groups))
+    allg = groups.get("(全体)") or [g for gs in groups.values() for g in gs]
+    n = len(allg)
+    print("\nコマンドを1回以上使った試合(選んだプレイヤー): " + "、".join(
+        f"{k} {sum(1 for g in allg if g[key] > 0)}/{n}(計 {sum(g[key] for g in allg)} 回)"
+        for k, key in (("ATTACK", "attacks"), ("ADD_PATH", "adds"), ("REMOVE_PATH", "removes"))))
+    by_name = {os.path.basename(p): p for p in paths}
+    rt = reason_table(per, by_name)
+    if rt:
+        print("\n終わり方(選んだプレイヤーの勝ち・負け別)")
+        print(rt)
     return 0
 
 
