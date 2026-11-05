@@ -1,9 +1,10 @@
-﻿// Fall Challenge 2026 bot v3 (submitted language: C++).
+﻿// Fall Challenge 2026 bot v4 (submitted language: C++).
 // bot.py is the same logic in Python, kept as the readable reference:
 // every function and numbered step below matches the same one in bot.py.
 //
 // Steps of a turn:
-//   0. predict the enemy's moves (steps 1-7 run from the enemy's side)
+//   0. predict the enemy's moves (steps 0-7 run from the enemy's side). v4 uses prediction depth 3:
+//      an enemy that does not predict, one that predicts us, and one that predicts our prediction
 //   1. choose ATTACKs (Silver: league level 2)
 //   2. choose triangles to SPAWN from
 //   3. choose houses to guard

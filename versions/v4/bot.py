@@ -1,11 +1,12 @@
-"""Fall Challenge 2026 bot v3(読む用の Python 版)。
+"""Fall Challenge 2026 bot v4(読む用の Python 版)。
 
 提出するのは C++ 版(bot.cpp)。この Python 版は同じロジックを読みやすく書いたもので、
 関数の分け方・手順の番号・タイブレークの順を bot.cpp とそろえている(動かしてのテストはしていない)。
 手順 7 の局所探索は乱数(C++ は mt19937)を使うので、同じ盤面でも C++ 版と同じ手になるとは限らない。
 
 1ターンの手順:
-  0. 相手の動きを予測する(同じ手順 1〜7 を相手の側から行う)
+  0. 相手の動きを予測する(同じ手順 0〜7 を相手の側から行う。v4 は予測の深さ 3: 「予測なしで動く相手」
+     「こちらを予測して動く相手」「こちらが相手を予測することまで読んで動く相手」の3通りを予測する)
   1. ATTACK を決める(Silver = 審判のリーグレベル2 で使える)
   2. SPAWN に使う三角形を決める
   3. 守る家を決める
@@ -13,7 +14,7 @@
   5. 三角形を取りに行く(角は「そこに立つ」か「隣の家すべてを押さえる」で自分のものになる)
   6. 余ったユニットを1体ずつ散らす
   7. 各ユニットの「このターンの1歩」を局所探索で良くする(ターンの終わりの盤面を審判と同じ規則で採点。
-     相手が動かない場合と、0 で予測した相手の動きの場合の、両方の点数の重み付き平均)
+     相手が動かない場合と、0 で予測した3通りの相手の動きの場合の、点数の重み付き平均)
   8. コマンドを出す
 """
 import random
@@ -45,8 +46,14 @@ NEAR_MISSING = 2    # W_NEAR で数えるのは、まだ自分のものでない
 CAP_THREAT = 1      # 1: 角に送る数を、隣にいる相手の数にも合わせる
 W_DIST = 2          # ユニットと、計画した目的地との距離 1歩ごと
 SEARCH_MS = 30      # 手順 7 の持ち時間(ターンの始めから)
-W_PRED = 30         # 予測した相手の動きに対する点数の重み(×10。相手が動かない場合は 10)。0 なら予測しない
 PRED_SHARE = 30     # 持ち時間のうち、相手の予測に使う割合(%)
+W_UNSAFE = 0        # (G-24)相手がどう動いても囲まれうる家にいるユニット1体(試したが弱くなったので 0)
+UNSAFE_SPAWN = 1    # G-24 の最悪の場合に、相手の三角形からの SPAWN も数える
+# (B-9)予測の深さ。深さ 0 は「相手は動かない」とみなす。深さ d は、相手を深さ 0〜d-1 のそれぞれの
+# プレイヤーとして予測し(深さ k の相手は、こちらを深さ k-1 で予測する。以下同じ)、各予測に対する
+# ターンの終わりの点数を重み WPk(×10。相手が動かない場合は 10)で平均する
+PRED_DEPTH = 3
+WP = [30, 30, 30]   # WP0、WP1、WP2
 
 
 class Tri:
@@ -108,7 +115,7 @@ class Game:
                 o = o if o == -1 else 1 - o
                 mc, oc = oc, mc
             self.tris.append(Tri([a, b, c], o, mc, oc))
-        self.op_pred = None  # 予測した相手のユニットの、ターンの終わりの位置(None なら予測なし)
+        self.preds = []  # (重み ×10, 予測した相手のユニットの、ターンの終わりの位置)
 
         # 全点間の歩数(BFS)
         self.dist = []
@@ -610,6 +617,14 @@ class Game:
                 area.add(v)
                 area.update(self.adj[v])
             self.supply.append(sum(op[x] for x in area))
+        # (G-24)このターンの終わりに家 v に立てる相手のユニットの最大: v とその隣の相手すべて
+        # (全部が入ってくる場合)+ v を角に持つ相手の三角形1つにつき1体(SPAWN)
+        self.worst = self.reach[:]
+        if UNSAFE_SPAWN:
+            for t in self.tris:
+                if t.owner == 1:
+                    for c in t.c:
+                        self.worst[c] += 1
         # 相手の三角形が次のターンに ATTACK できる家(3つの角に相手のユニットがいる三角形の角の隣)
         self.attackable = [False] * n
         for t in self.tris:
@@ -621,8 +636,8 @@ class Game:
 
     def evaluate(self):
         """ターンの終わりの盤面の点数(大きいほど良い)。相手が動かない場合の点数と、
-        (予測があれば)予測した相手の動きの場合の点数の重み付き平均。
-        割り算で端数を落とさないよう、平均の代わりに (10 + W_PRED) 倍した値で比べる"""
+        (予測があれば)予測した相手の動きそれぞれの場合の点数の重み付き平均。
+        割り算で端数を落とさないよう、平均の代わりに重みの合計倍した値で比べる"""
         n = self.n
         my = [0] * n
         base = 0
@@ -633,9 +648,13 @@ class Game:
             my[self.tris[i].c[self.spawn_at[k]]] += 1
         op = [0 if self.attacked[h] else self.ou[h] for h in range(n)]
         s = self.eval_with(my, op, True)
-        if self.op_pred is None:
+        if not self.preds:
             return base + s
-        return base * (10 + W_PRED) + s * 10 + W_PRED * self.eval_with(my, self.op_pred, False)
+        wsum, r = 10, s * 10
+        for w, p in self.preds:
+            wsum += w
+            r += w * self.eval_with(my, p, False)
+        return base * wsum + r
 
     def eval_with(self, my, op, with_risk):
         """自分のユニットが my、相手のユニットが op の位置でターンを終えた時の点数。
@@ -719,6 +738,15 @@ class Game:
                     demand = sum(my[v] + 1 for v in self.adj[h])
                     if demand <= self.supply[h]:
                         risky += my2[h]
+        # (G-24)予測によらず囲まれうる家のユニット: 隣のどの家 v でも、こちらの数が「このターンに v に
+        # 立てる相手の最大」に届かない
+        unsafe = 0
+        if with_risk and W_UNSAFE > 0:
+            for h in range(n):
+                if my[h] == 0 or not self.adj[h]:
+                    continue
+                if not any(my[v] >= self.worst[v] for v in self.adj[h]):
+                    unsafe += my[h]
         # 次のターンの ATTACK: 相手の三角形の隣の固まりは、まとめて消される
         exposed = 0
         if with_risk and W_ATKR > 0:
@@ -726,19 +754,8 @@ class Game:
                 if self.attackable[h] and my2[h] > 2:
                     exposed += my2[h] - 2
         score += (W_TRI * (held - theirs) + W_READY * ready + W_HOUSE * houses + W_KILL * killed
-                  - W_LOSS * lost - W_RISK * risky - W_ATKR * exposed + W_NEAR * near_tri)
+                  - W_LOSS * lost - W_RISK * risky - W_ATKR * exposed + W_NEAR * near_tri - W_UNSAFE * unsafe)
         return score
-
-    def plan_until(self, deadline):
-        """手順 1〜7 をすべて行う(相手の予測に使う)"""
-        self.step1_attacks()
-        self.step2_choose_spawns()
-        self.step3_guards()
-        self.step4_recycle()
-        self.step5_capture()
-        self.step6_leftover()
-        self.build_units()
-        self.step7_refine(deadline)
 
     def end_positions(self):
         """この側のユニットのターンの終わりの位置: (出発の家, 行き先)。SPAWN は出発の家 -1"""
@@ -747,12 +764,13 @@ class Game:
             r.append((-1, self.tris[i].c[self.spawn_at[k]]))
         return r
 
-    def set_prediction(self, enemy_end):
-        """予測した相手の位置。こちらの ATTACK で倒す家から出発するユニットは除く"""
-        self.op_pred = [0] * self.n
+    def add_prediction(self, w, enemy_end):
+        """予測した相手の位置を重み w で足す。こちらの ATTACK で倒す家から出発するユニットは除く"""
+        p = [0] * self.n
         for frm, at in enemy_end:
             if frm < 0 or not self.attacked[frm]:
-                self.op_pred[at] += 1
+                p[at] += 1
+        self.preds.append((w, p))
 
     def step7_refine(self, deadline):
         """まず1体ずつの変更(sweep)、そのあと時間いっぱい、2〜3体を同時に変える(一緒に動いた時だけ得になる手、
@@ -839,6 +857,37 @@ class Game:
         return cmds
 
 
+def pred_weight(k):
+    return WP[k] if k < len(WP) else 0
+
+
+def plan_side(inp, turn, swap, depth, deadline):
+    """1つの側(swap = True なら相手の側)のこのターンを、予測の深さ depth で、deadline までの時間で計画する。
+    深さ d なら、まず相手の側を重みのある深さ k < d それぞれで計画し(手順 0。予測の持ち時間を等分)、
+    その予測に対して手順 1〜7 を行う"""
+    total = max(0.0, deadline - time.perf_counter())
+    ends = []
+    ks = [k for k in range(depth) if pred_weight(k) > 0]
+    if ks:
+        share = total * PRED_SHARE / 100 / len(ks)
+        for k in ks:
+            e = plan_side(inp, turn, not swap, k, time.perf_counter() + share)
+            ends.append((pred_weight(k), e.end_positions()))
+    g = Game()
+    g.init(inp, turn, swap)
+    g.step1_attacks()
+    g.step2_choose_spawns()
+    g.step3_guards()
+    g.step4_recycle()
+    g.step5_capture()
+    g.step6_leftover()
+    g.build_units()
+    for w, e in ends:
+        g.add_prediction(w, e)
+    g.step7_refine(deadline)
+    return g
+
+
 def main():
     lines = iter(sys.stdin.readline, "")
     n = int(next(lines))
@@ -854,25 +903,8 @@ def main():
             return
         start = time.perf_counter()
         budget = 0.4 if turn == 1 else SEARCH_MS / 1000
-        enemy_end = None
-        if W_PRED > 0:
-            # 0. 相手の動きを予測する: 相手の側から、同じ手順で相手のこのターンを計画する
-            e = Game()
-            e.init(inp, turn, True)
-            e.plan_until(start + budget * PRED_SHARE / 100)
-            enemy_end = e.end_positions()
-        g = Game()
-        g.init(inp, turn, False)
-        g.step1_attacks()
-        g.step2_choose_spawns()
-        g.step3_guards()
-        g.step4_recycle()
-        g.step5_capture()
-        g.step6_leftover()
-        g.build_units()
-        if enemy_end is not None:
-            g.set_prediction(enemy_end)
-        g.step7_refine(start + budget)
+        # 0〜7. 相手の動きを予測して(手順 0 は plan_side の中)、こちらのターンを計画する
+        g = plan_side(inp, turn, False, PRED_DEPTH, start + budget)
         cmds = g.step8_commands()
         print(";".join(cmds) if cmds else "WAIT", flush=True)
 
