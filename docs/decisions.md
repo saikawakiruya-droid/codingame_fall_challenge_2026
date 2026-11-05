@@ -142,3 +142,8 @@
 - 理由: CodinGame 相当の計算量では深さ 2 が最良(まね bot に 60〜70%、深さ 3 は 42%)。全計算量では深さ 3 の方が強く、深さ 2 に固定すると標準評価でまね bot への勝率が v4 より下がる。Gold で v4 と同じ seed の 7 人に、v5 5勝2敗、v4 3勝4敗
 - 検討した代替案: 深さ 2 に固定(標準評価で下がる)、深さ 1(弱い)、`WP1=60`(差は誤差)
 
+
+### Gold 型のまね bot は CodinGame 相当の計算量で本物に合わせた(2026-11-06)
+- 決定: `mimic_gold` の強さは `--cg-compute`(v4 は `SEARCH_MS=2`、まね bot は `searchMs=4`)で、v4 の勝率が本物の Gold(44%)に合うように、予測を 1 段・重み 6 にした。Gold の評価は `python tests/evaluate.py <bot> --league 3 --cg-compute --gold`(標準の相手に Gold 型 3 種類を足すだけなので、ほかの相手の結果は前と比べられる)
+- 理由: 本物の 44% は CodinGame の計算量での数字。手元の計算量(30ms どうし)では v4 が mimic_gold に 100% 勝ち、予測 2 段にしても 73%(CodinGame 相当では 1%)で、どの設定でも本物と合わない。ATTACK・ADD_PATH・取得の数字は、計算量を変えてもほぼ同じ
+- 検討した代替案: 予測 2 段のまま計算量だけ減らす(searchMs=2 で v4 が 36〜44% だが、v5 の `cg_compute` がまね bot を searchMs=4 にするので条件がずれる)、予測なし(v4 が 68%)、SPAWN を後半に控える版を主にする(SPAWN の総数は近いが v4 が 49〜53% で弱め。`mimic_gold_saver` として残した)
