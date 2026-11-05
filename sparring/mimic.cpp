@@ -1,4 +1,4 @@
-// まね bot(C++ 版)。Bronze・Silver 上位プレイヤーの動きをまねた練習相手。提出用ではない。
+// まね bot(C++ 版)。Bronze・Silver 上位プレイヤーと、Gold で v4 に勝つ相手の動きをまねた練習相手。提出用ではない。
 // 読む用の Python 版は mimic.py(同じ手順・同じ番号)。
 // もとにした調査: reports/2026-11-03_E21_top_bots_study.md(Bronze)、reports/2026-11-03_E22_silver_top_study.md(Silver)
 //
@@ -8,6 +8,10 @@
 //   mimic --style mimic_silver_noattack  Arnaud.Net 型: 同じで ATTACK しない
 //   mimic --style mimic_silver_banker    Shymohn 型: 持っている三角形が多いと点を貯める。ATTACK しない
 //   mimic --style mimic_silver --set wPred0=0   調整用に値を変える(名前は top::Params)
+//   Gold 型(同じ namespace top に S1b ADD_PATH などを足した。リーグ3 = Gold で使う):
+//   mimic --style mimic_gold             ターン8から ATTACK、リードしたら ADD_PATH、予測1段。v4(CodinGame 相当)に約 56% 勝つ
+//   mimic --style mimic_gold_saver       同じでターン14から SPAWN を半分に(SPAWN の総数が本物に近い)
+//   mimic --style mimic_gold_strong      同じで予測2段(強い版)
 //   Bronze 上位型(前の版。この下の手順1〜6):
 //   mimic --style mimic_spawner       GlobeMaster17・Arnaud.Net 型: 持っている三角形をほぼ全部 SPAWN
 //   mimic --style mimic_banker        Shymohn・orangebird 型: 序盤は SPAWN、持っている三角形が 8個以上で点を貯める
@@ -112,6 +116,7 @@ struct State {
     vector<vector<int>> adj;
     vector<Tri> tris;
     vector<vector<int>> dist;
+    vector<pair<int, int>> linkable;  // つけられる道(Gold = リーグ3 のみ。それ未満は空)
 };
 
 static bool readTurn(State& st, int n, int turn) {
@@ -152,6 +157,7 @@ static bool readTurn(State& st, int n, int turn) {
     for (int i = 0; i < lc; i++) {
         int a, b;
         if (!(cin >> a >> b)) return false;
+        st.linkable.push_back({a, b});
     }
     st.dist.assign(n, vector<int>(n, INF));
     for (int s = 0; s < n; s++) {
@@ -581,6 +587,15 @@ struct Params {
     int predDepth = 2;        // 予測の深さ(0 = 予測なし、1 = 相手は予測なしで動く、2 = 相手も自分を予測して動く)
     int maxStack = 3;         // 余ったユニット: 1つの家に向かうのはこの数まで
     int closeOut = 60;        // 全三角形のこの % 以上を持ったら SPAWN をやめる
+    // Gold 上位型(mimic_gold)で足したもの
+    int addPath = 0;          // 1 = ADD_PATH で自分の新しい三角形を作る(S1b)
+    int addMinUnits = 12;     // ADD_PATH: 自分のユニットがこの数以上で
+    int addLead = 0;          // ADD_PATH: 自分のユニット - 相手のユニットがこの数以上(リードしている時だけ)
+    int addPerTurn = 1;       // ADD_PATH: 1ターンの上限
+    int addOwnedPct = 0;      // ADD_PATH: 全三角形のこの % 以上を持っている時だけ
+    int addMax = 99;          // ADD_PATH: 1試合の上限(自分が実際に出した数)
+    int spawnLateTurn = 0;    // このターンから、使える三角形の spawnLatePct % だけ SPAWN する(0 = しない)
+    int spawnLatePct = 100;   // (相手に近い三角形から。Gold の相手は ターン 15 以降 SPAWN が減る)
 };
 
 static const int INF = 1000000000;
@@ -595,6 +610,8 @@ struct Input {
     vector<int> mu, ou;
     vector<vector<int>> adj;
     vector<Tri> tris;
+    vector<pair<int, int>> linkable;
+    int addUsed = 0;  // この試合で自分が出した ADD_PATH の数(予測の相手の側も同じ値を使う)
 };
 
 struct Engine {
@@ -613,6 +630,9 @@ struct Engine {
     vector<int> spawns;
     vector<bool> usedTri;
     vector<pair<int, int>> attacks;  // (三角形, 的の家)
+    vector<pair<int, pair<int, int>>> addPaths;  // (三角形, (角, つなぐ家))
+    vector<pair<int, int>> linkable;
+    int addUsed = 0;
 
     explicit Engine(const Params &p) : P(p) {}
 
@@ -670,6 +690,9 @@ struct Engine {
         moves.clear();
         spawns.clear();
         attacks.clear();
+        addPaths.clear();
+        linkable = in.linkable;
+        addUsed = in.addUsed;
         usedTri.assign(tris.size(), false);
     }
 
@@ -764,6 +787,59 @@ struct Engine {
         }
     }
 
+    // S1b ADD_PATH(Gold 上位型): 自分のユニットが addMinUnits 以上で、相手より addLead 以上多い時、
+    //    自分の三角形(3つの角に動かないユニット)の角 a から、linkable の家 b へ道をつける。
+    //    a と b の両方の隣の家 w ごとに新しい三角形 (a, b, w) ができるので、w と b に自分のユニットがいる
+    //    (取りやすい)ものを優先する(Gold の相手は 34 / 249 試合で使い、28 試合で v4 に勝った。リードしている時が多い)
+    void s1bAddPaths() {
+        if (!P.addPath || linkable.empty()) return;
+        if (myUnits < P.addMinUnits || myUnits - opUnits < P.addLead || addUsed >= P.addMax) return;
+        int mine = 0;
+        for (auto &t : tris) mine += t.owner == 0;
+        if (mine * 100 < P.addOwnedPct * (int)tris.size()) return;
+        auto isAdj = [&](int a, int b) {
+            for (int v : adj[a])
+                if (v == b) return true;
+            return false;
+        };
+        vector<bool> touched(n, false);  // 同じターンに同じ家どうしの道を2本つけない
+        while ((int)addPaths.size() < P.addPerTurn) {
+            int bt = -1, ba = -1, bb = -1, bv = 0;
+            for (int i = 0; i < (int)tris.size(); i++) {
+                const Tri &t = tris[i];
+                if (t.owner != 0 || usedTri[i]) continue;
+                if (freeU[t.c[0]] < 1 || freeU[t.c[1]] < 1 || freeU[t.c[2]] < 1) continue;
+                for (int a : t.c) {
+                    if (touched[a]) continue;
+                    for (auto &l : linkable) {
+                        if (l.first != a && l.second != a) continue;
+                        int b = l.first == a ? l.second : l.first;
+                        if (touched[b] || isAdj(a, b)) continue;
+                        int val = 0;
+                        for (int w : adj[a]) {
+                            if (!isAdj(b, w)) continue;
+                            // 新しい三角形 (a, b, w): 自分のユニットがいる角が多いほど取りやすい
+                            int occ = 1 + (mu[b] > 0) + (mu[w] > 0);
+                            int opc = (ou[b] > 0) + (ou[w] > 0);
+                            val += 2 + 2 * occ - 2 * opc;
+                        }
+                        if (val > bv) {
+                            bt = i;
+                            ba = a;
+                            bb = b;
+                            bv = val;
+                        }
+                    }
+                }
+            }
+            if (bt == -1) break;
+            usedTri[bt] = true;
+            touched[ba] = touched[bb] = true;
+            for (int c : tris[bt].c) freeU[c]--;
+            addPaths.push_back({bt, {ba, bb}});
+        }
+    }
+
     // S2 SPAWN: 持っている三角形のうち、自分のユニットがいる角が spawnMinCorners 以上のものは全部。
     //    全三角形の closeOut % 以上を持ったら、80% 支配を狙って SPAWN をやめる
     void s2Spawns() {
@@ -800,6 +876,19 @@ struct Engine {
                 }
             }
             cand = r;
+        }
+        if (P.spawnLateTurn > 0 && turn >= P.spawnLateTurn && P.spawnLatePct < 100 && !cand.empty()) {
+            // 相手に近い(取られやすい)三角形から、spawnLatePct % を切り上げた数だけ使う。残りは持っておく
+            vector<pair<int, int>> byDist;
+            for (int i : cand) {
+                int d = INF;
+                for (int c : tris[i].c) d = min(d, opd[c]);
+                byDist.push_back({d, i});
+            }
+            sort(byDist.begin(), byDist.end());
+            int keep = ((int)cand.size() * P.spawnLatePct + 99) / 100;
+            cand.clear();
+            for (int j = 0; j < keep; j++) cand.push_back(byDist[j].second);
         }
         for (int i : cand) {
             spawns.push_back(i);
@@ -1113,6 +1202,8 @@ struct Engine {
             for (int c : tris[i].c) spent[c]++;
             attacked[h] = true;
         }
+        for (auto &ap : addPaths)
+            for (int c : tris[ap.first].c) spent[c]++;
         vector<int> left(n);
         for (int h = 0; h < n; h++) left[h] = mu[h] - spent[h];
         units.clear();
@@ -1284,6 +1375,7 @@ struct Engine {
 
     void planUntil(chrono::steady_clock::time_point deadline) {
         s1Attacks();
+        s1bAddPaths();
         s2Spawns();
         s3Guards();
         s4Recycle();
@@ -1405,6 +1497,13 @@ struct Engine {
             const Tri &t = tris[i];
             add("ATTACK " + to_string(t.c[0]) + " " + to_string(t.c[1]) + " " + to_string(t.c[2]) + " " + to_string(h));
         }
+        for (auto &ap : addPaths) {
+            const Tri &t = tris[ap.first];
+            int a = ap.second.first, o[2], m = 0;
+            for (int c : t.c)
+                if (c != a) o[m++] = c;
+            add("ADD_PATH " + to_string(a) + " " + to_string(o[0]) + " " + to_string(o[1]) + " " + to_string(ap.second.second));
+        }
         for (size_t k = 0; k < spawns.size(); k++) {
             const Tri &t = tris[spawns[k]];
             int a = spawnAt[k];
@@ -1434,6 +1533,7 @@ static Engine planSide(const Input &in, int turn, const Params &P, bool swap, in
     Engine g(P);
     g.init(in, turn, swap);
     g.s1Attacks();
+    g.s1bAddPaths();
     g.s2Spawns();
     g.s3Guards();
     g.s4Recycle();
@@ -1468,6 +1568,15 @@ static const vector<TopStyle> TOP_STYLES = {
     {"mimic_silver_noattack", "Arnaud.Net 型: mimic_silver と同じで ATTACK しない", {{"atkTurn", 0}}},
     {"mimic_silver_banker", "Shymohn 型: 持っている三角形が多いと SPAWN を控えて点を貯める。ATTACK しない",
      {{"atkTurn", 0}, {"spawnRule", 1}}},
+    // Gold 上位型(v4 の Gold のランキング戦 249 試合をもとにした。sparring/README.md の「Gold 上位型」)
+    {"mimic_gold", "Gold で v4 に勝つ相手の型: ターン8から ATTACK(相手4体以上の家)、リードしたら ADD_PATH、予測は1段(弱め)",
+     {{"atkTurn", 8}, {"atkMin", 4}, {"atkMixed", 0}, {"addPath", 1}, {"addLead", 5}, {"addOwnedPct", 40}, {"addMax", 6},
+      {"predDepth", 1}, {"wPred", 6}}},
+    {"mimic_gold_saver", "mimic_gold で、ターン14から使える三角形の半分だけ SPAWN(SPAWN の総数を本物に合わせた版)",
+     {{"atkTurn", 8}, {"atkMin", 4}, {"atkMixed", 0}, {"addPath", 1}, {"addLead", 5}, {"addOwnedPct", 40}, {"addMax", 6},
+      {"predDepth", 1}, {"wPred", 6}, {"spawnLateTurn", 14}, {"spawnLatePct", 50}}},
+    {"mimic_gold_strong", "mimic_gold の予測を Silver 上位型と同じ2段にした強い版(Gold の上の方の目安)",
+     {{"atkTurn", 8}, {"atkMin", 4}, {"atkMixed", 0}, {"addPath", 1}, {"addLead", 5}, {"addOwnedPct", 40}, {"addMax", 6}}},
 };
 
 // --set NAME=VALUE で変えられる値の名前
@@ -1477,7 +1586,9 @@ static map<string, int*> topKnobs(top::Params& p) {
             {"wLoss", &p.wLoss}, {"wUnsafe", &p.wUnsafe}, {"wRisk", &p.wRisk}, {"wAtkr", &p.wAtkr},
             {"wNear", &p.wNear}, {"wDist", &p.wDist}, {"wStay", &p.wStay}, {"wPred", &p.wPred},
             {"searchMs", &p.searchMs}, {"predShare", &p.predShare}, {"predDepth", &p.predDepth}, {"wPred0", &p.wPred0}, {"maxStack", &p.maxStack},
-            {"closeOut", &p.closeOut}};
+            {"closeOut", &p.closeOut}, {"addPath", &p.addPath}, {"addMinUnits", &p.addMinUnits},
+            {"addLead", &p.addLead}, {"addPerTurn", &p.addPerTurn}, {"addOwnedPct", &p.addOwnedPct},
+            {"addMax", &p.addMax}, {"spawnLateTurn", &p.spawnLateTurn}, {"spawnLatePct", &p.spawnLatePct}};
 }
 
 int main(int argc, char** argv) {
@@ -1525,6 +1636,7 @@ int main(int argc, char** argv) {
         int id, x, y;
         if (!(cin >> id >> x >> y)) return 0;
     }
+    int addUsed = 0;  // Gold 上位型: この試合で出した ADD_PATH の数
     for (int turn = 1;; turn++) {
         State st;
         if (!readTurn(st, n, turn)) return 0;
@@ -1536,6 +1648,8 @@ int main(int argc, char** argv) {
                 in.mu = st.mu;
                 in.ou = st.ou;
                 in.adj = st.adj;
+                in.linkable = st.linkable;
+                in.addUsed = addUsed;
                 for (auto& t : st.tris) in.tris.push_back({{t.c[0], t.c[1], t.c[2]}, t.owner, t.meCan ? 1 : 0, t.opCan ? 1 : 0});
                 out = top::decide(in, turn, params);
             } else {
@@ -1551,6 +1665,7 @@ int main(int argc, char** argv) {
             for (auto& t : st.tris) { mt += t.owner == 0; ot += t.owner == 1; }
             fprintf(stderr, "turn %d units %d/%d tris %d/%d of %d\n", turn, mu, ou, mt, ot, (int)st.tris.size());
         }
+        for (size_t k = out.find("ADD_PATH"); k != string::npos; k = out.find("ADD_PATH", k + 1)) addUsed++;
         cout << out << endl;
     }
 }
