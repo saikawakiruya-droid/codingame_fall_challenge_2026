@@ -218,16 +218,22 @@ class Bot:
 def resolve_bot(spec, name=None):
     """'v3'、'current'(bot.cpp)、'mimic_spawner'、'spawn_spam'、'path/to/bot.cpp' を Bot にする。
     'name=spec' の形なら name を表の名前にする。"""
-    if "=" in spec and not os.path.exists(spec):
+    if "=" in spec.split()[0] and not os.path.exists(spec):
         name, spec = spec.split("=", 1)
-    if re.fullmatch(r"v\d+", spec):
-        p = os.path.join(REPO, "versions", spec, "bot.cpp")
+    # 自分の bot に引数を付ける(手元の調整用。例: "v4_pred6=bot.cpp W_PRED=60"。引数は bot の main が読む)
+    base, _, extra = spec.partition(" ")
+    if re.fullmatch(r"v\d+", base):
+        p = os.path.join(REPO, "versions", base, "bot.cpp")
         if not os.path.exists(p):
-            sys.exit(f"versions/{spec}/bot.cpp が無い")
-        return Bot(name or spec, p)
-    if spec in ("current", "bot", "bot.cpp"):
-        return Bot(name or "current", os.path.join(REPO, "bot.cpp"))
-    base = spec.split()[0]
+            sys.exit(f"versions/{base}/bot.cpp が無い")
+        return Bot(name or base, p, extra)
+    if base in ("current", "bot", "bot.cpp"):
+        return Bot(name or "current", os.path.join(REPO, "bot.cpp"), extra)
+    if base.endswith(".cpp") and os.path.exists(base) and not base.endswith(("mimic.cpp", "sparring.cpp")):
+        p = os.path.abspath(base)
+        parent = os.path.basename(os.path.dirname(p))
+        default = parent if re.fullmatch(r"v\d+", parent) else os.path.splitext(os.path.basename(p))[0]
+        return Bot(name or default, p, extra)
     if spec in MIMIC or base.startswith("mimic_"):
         # まね bot のどの style でも(mimic_silver など。"mimic_silver --set wPred0=0" のように引数を足してもよい)
         return Bot(name or spec.replace(" --set ", "_").replace(" ", "_"),

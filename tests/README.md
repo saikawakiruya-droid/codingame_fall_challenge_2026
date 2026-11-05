@@ -38,6 +38,7 @@ python tests/evaluate.py v3 --cg-time          # CodinGame と同じ制限時間
 - **標準の条件**: リーグ 2(Silver: MOVE・SPAWN・ATTACK)、seed 1〜50、座席入れ替えで 1相手 100 試合。相手はまね bot 3種類・spawn_spam・`versions/` の全バージョン(自分を除く。`--versions prev` で直前だけ、`none` で無し)。制限時間は sim の既定(1ターン目 5000ms、以降 1000ms)
 - リーグが変わったら `--league` を変える。標準の条件そのものを変える時は `evaluate.py` の `STANDARD` を直し、ここにも書く
 - 表: 勝・敗・分、勝率、座席ごとの勝ち、平均スコア差(自分 - 相手。負けて消えた側は -1 点)、平均ターン、最大応答時間、終わり方の内訳(相手が 80%支配された / 全滅 / 得点不能 / 200ターンで勝ち など)、負けた seed
+- 試作の途中の確認: `--only mimic_silver,mimic_silver_banker` で相手をそれだけにする(標準の条件とは見なさない)。`--out` で結果の置き場所を変えられる(例: メインの作業フォルダの `logs/v4_dev`)。bot に引数を付けて重みを変える時は `"名前=path/to/bot.cpp W_UNSAFE=8"` のように書く(`v3 W_PRED=0` も可)
 - 保存: `reports/eval/<bot>_L2_s1n50_<日時>.md` と `.csv`(1試合1行)。`history.csv` に相手ごとの1行を足し、レポートの最後に「同じ条件の過去の結果」を並べる
 - 並列: 3 相手を同時に、それぞれ「コア数 / 3」スレッドで回す(`--jobs`、`--threads`。`--threads` は sim match の `--threads` にそのまま渡す。2026-11-04 の一時期は sim の不具合を避けるため「1 スレッドの sim を seed を分けて複数」にしていたが、sim を直して戻した。結果は同じで、速さは評価 23 秒 → 18 秒、総当たり 53 秒 → 37 秒)。`--save-logs` で全試合のログを `logs/eval/<実行名>/` に残す
 
