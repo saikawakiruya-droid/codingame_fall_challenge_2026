@@ -140,6 +140,7 @@ spawn_spam への弱さは seed によって出る(10 マップ中この 1 マ�
 
 上位プレイヤーの動きをまねた練習相手。提出用ではない。こちらの bot を「上位相手にどう戦えるか」で評価するために使う。
 
+- **Gold 型(2026-11-06 に追加)**: `mimic_gold`・`mimic_gold_saver`・`mimic_gold_strong`。v4 の Gold のランキング戦 249 試合をもとにした。**本物の Gold の相手は v4 に 249戦139勝(v4 の勝率 44%)**、CodinGame 相当の計算量(`--cg-compute`)で v4 は `mimic_gold` に 44%。下の「Gold 上位型」
 - **Silver 上位型(2026-11-04 に追加)**: `mimic_silver`・`mimic_silver_noattack`・`mimic_silver_banker`。Silver 上位と v3 の 55 戦(E-22、`reports/2026-11-03_E22_silver_top_study.md`)をもとにした。**本物の Silver 上位は v3 に 55戦51勝(93%)**、まね bot は v3 に 82〜96% 勝つ
 - **Bronze 上位型(前の版)**: `mimic_spawner`・`mimic_banker`・`mimic_full_corner`。Bronze 上位との 49 戦(E-21)をもとにした。v1・v2 にはほぼ全勝するが、**v3 には 0.5〜1% しか勝てない**(本物の上位は v3 に 93%)ので、v3 以降の評価には Silver 上位型を使う
 
@@ -164,6 +165,9 @@ simulator/build/mimic --style mimic_silver     # 標準入出力で審判とや�
 | `mimic_silver` | ArturBieniek、DomiKo(Silver 1〜3 位) | 使える三角形(2つ以上の角に自分のユニット)は全部 | ターン15から、自分と相手が入り混じり相手が4体以上いる家に1ターン1発 | v3 と同じ計画 + 局所探索。相手の動きを2段で予測 | 96%(Artur 8戦全勝、DomiKo 7戦全勝) |
 | `mimic_silver_noattack` | Arnaud.Net | 同上 | しない | 同上 | 96%(Arnaud 6戦5勝) |
 | `mimic_silver_banker` | Shymohn | 3個以下なら全部、4〜7個なら相手に近い半分、8個以上なら取られそうなものだけ(前の版の banker と同じ規則) | しない | 同上 | 82%(Shymohn 5戦4勝) |
+| `mimic_gold` | v4 の Gold のランキング戦の相手(249 試合) | Silver 上位型と同じ(全部) | ターン8から、相手が4体以上いる家(入り混じっていなくてよい)に1ターン1発 | Silver 上位型と同じ計画 + 局所探索。予測は**1段**で軽め(`wPred` 6)。リードしたら ADD_PATH | v4 は 44%(本物の Gold 44%)。CodinGame 相当の計算量で |
+| `mimic_gold_saver` | 同上 | ターン14から、使える三角形の半分(相手に近いもの)だけ | 同上 | 同上 | v4 は 49〜53% |
+| `mimic_gold_strong` | 同上(強い版) | 全部 | 同上 | 予測は Silver 上位型と同じ**2段** | v4 は 1%、v5 は 74〜76% |
 | `mimic_spawner` | GlobeMaster17、Arnaud.Net(Bronze) | 持っている三角形を全部(ターン20以降は4つに3つ) | しない | 1体ずつ散らす山登り | 1% |
 | `mimic_banker` | Shymohn、orangebird(Bronze) | 上の banker と同じ | しない | 同上 | 0.5% |
 | `mimic_full_corner` | metwesse(Bronze) | 角に自分のユニットが2つ以上 | しない | 固めて置く | 0.5% |
@@ -312,14 +316,106 @@ python tests/evaluate.py v1 --versions none --add mimic_silver --add mimic_silve
 - ランキング戦の中位の相手(SPAWN が少ない)とは合わない。上位をまねた bot なので
 - Bronze 上位型(前の版)の3種類は変えていない(v3 には勝てない)
 
+### Gold 上位型(2026-11-06)
+
+v4 の Gold のランキング戦 249 試合(`logs/battle_v4_*.log` のうち、自分の agent_id が 6849502 のもの。`tools/fetch_battles.py` で取得。テストゲームは使っていない)をもとに、Silver 上位型の手順(`namespace top`)に足して作った。他のプレイヤーどうしの Gold の試合は API で一覧が取れないので、材料は v4 の試合だけ。
+
+#### 本物の Gold の相手(249 試合)
+
+`python tests/log_stats.py --glob "battle_v4_*.log" --agent 6849502 --player top [--result win]`、`sh sparring/tests/mimic_eval.sh real_gold`(`GOLD_RESULT=win` で相手が v4 に勝った試合だけ)。
+
+- **v4 は 110勝139敗(44%)**。相手が勝った試合では、ターン5 の取得 3.2 対 2.0 で差がつき始め、ターン10 のユニット 21.3 対 16.0、ターン15 で 31.2 対 18.6。v4 のユニットはターン15 から増えなくなる(Silver 上位と v3 の形と同じ)
+- **ATTACK**: 1試合 2.5 回(相手が勝った試合 3.6 回)、倒すのは 1 回 4 体前後(3〜5 体が 7割)。**ターン 10 から本格的に撃つ**(ターン 5〜9 に 18 回、10〜14 に 110 回、15〜19 に 161 回、20〜24 に 107 回)。1ターンにほぼ 1 発(2発以上は 34 ターン / 581)
+- **SPAWN / ターン**: ターン5 2.4、6 2.7、10 2.1、15 2.1、20 1.8、30 1.3。**ターン15 ごろから減る**
+- **ADD_PATH**: 249 試合中 34 試合(計 140 回)に増えた(172 試合の時点では 5 試合)。**34 試合中 28 試合は相手の勝ち**。初めて使うのはターン 6〜58(中央値 16.5)、ほとんどが**ユニットで v4 を上回っている時**。1試合に 1〜12 回。REMOVE_PATH は 5 試合・7 回
+
+#### Gold 型で足したもの(C++ の `top::`、Python の `TopEngine`。番号は Silver 上位型と共通)
+
+- **S1 ATTACK**: ターン 8 から(`atkTurn` 8)、相手が 4 体以上の家(`atkMin` 4)、**入り混じっていない家も撃つ**(`atkMixed` 0)。相手 3 体以上にすると 1試合 6 回で本物の 2 倍以上撃った
+- **S1b ADD_PATH(新しい手順)**: 自分のユニットが 12 体以上で相手より 5 体以上多く、全三角形の 40% 以上を持っている時、1ターン 1 本・1試合 6 本まで(`addPath`・`addMinUnits`・`addLead`・`addOwnedPct`・`addPerTurn`・`addMax`)。自分の三角形の角 a から `linkable` の家 b へ道をつけ、a と b の両方の隣の家 w ごとにできる新しい三角形 (a, b, w) のうち、自分のユニットがいる角の多いものを選ぶ。条件を「リード 5 体」だけにすると 1試合 10 回出した(本物 0.6 回)
+- **S2 SPAWN(`mimic_gold_saver` だけ)**: ターン 14 から、使える三角形の 50% だけ(相手に近いものから。`spawnLateTurn`・`spawnLatePct`)
+- **S0 予測**: `mimic_gold` と `_saver` は**予測 1 段・重み 6**(`predDepth` 1、`wPred` 6。Silver 上位型は 2 段・重み 60)。下の「強さの合わせ方」
+- 入力の `linkable` を読むようにした(Bronze 上位型・Silver 上位型の動きは変わらない)
+
+#### 強さの合わせ方(計算量に注意)
+
+CodinGame は手元の約 1/8〜1/17 しか計算できない(versions/v5/README.md)。**v4 の本物の Gold の勝率 44% は、CodinGame の計算量でのもの**なので、`--cg-compute`(v4 は `SEARCH_MS=2`、まね bot は `--set searchMs=4`)で合わせた。リーグ 3、seed 1〜50 の 100 試合(下の数字は v4 から見た勝率)。
+
+| まね bot の設定 | v4(`--cg-compute`) | v4(手元の計算量、30ms) |
+|---|---|---|
+| mimic_silver(予測 2 段) | 2%(n=25) | 66%(n=25) |
+| 予測 2 段 + Gold の ATTACK・ADD_PATH(= `mimic_gold_strong`) | **1%** | **73%** |
+| 予測 1 段・重み 60 | 26%(n=25) | - |
+| 予測 1 段・重み 10 / 20 / 35 | 30% / 26% / 26%(n=25) | - |
+| 予測 1 段・重み 5 / 6 / 8 | 44% / 44% / 50% | - |
+| 予測 1 段・重み 2 / 3 / 4 | 56% / 49% / 56% | - |
+| 予測なし | 68%(n=25) | - |
+| **`mimic_gold`(予測 1 段・重み 6)** | **44%**(`evaluate.py --gold` で 44%、別の回 45%) | **100%** |
+| `mimic_gold_saver` | 49〜53% | 100% |
+
+- **手元の計算量(30ms どうし)では v4 が `mimic_gold` に 100% 勝つ**。CodinGame 相当にしたときだけ本物に近い。手元の評価が本物より甘く出る(v4 は手元で Silver 型まね bot に 73〜92% 勝ったが、本物の Gold では 44%)ことと同じ現象。**Gold 型は `--cg-compute` で使う**
+- 予測の重みを 2〜8 の間で変えても 44〜56% で、差は試合数による揺れ(100 試合で ±5% 程度)と同じくらい。手元の PC の負荷でも数 % 動く(持ち時間 2〜4ms の bot どうしなので)
+- 予測をやめると弱くなり(v4 が 68%)、1 段でも重みを 10 以上にすると強くなる(26〜30%)。本物の Gold の中位は「相手の動きを少しだけ読む」くらいの強さに当たる
+
+#### 数字の比較(本物 対 `mimic_gold`)
+
+本物は v4 の Gold のランキング戦 249 試合、`mimic_gold` は `--cg-compute` で v4 と 100 試合(`log_stats.py --player B`)。
+
+| | 本物の Gold の相手(全部 / v4 に勝った試合) | mimic_gold(全部 / v4 に勝った試合) | mimic_gold_saver(全部 / 勝った試合) |
+|---|---|---|---|
+| 相手(まね bot)の勝率 | 56% | 55% | 47% |
+| 取得の累計 T3 / T5 / T8 / T10 | 4.2 / 9.4 / 16.7 / 21.2 ・ 勝ち 4.5 / 10.4 / 19.0 / 24.8 | 4.2 / 8.7 / 15.6 / 20.2 ・ 勝ち 5.0 / 10.5 / 19.3 / 25.1 | 4.2 / 8.7 / 15.7 / 20.2 ・ 勝ち 4.9 / 10.6 / 19.7 / 25.5 |
+| SPAWN T10 まで / 全体 | 18.6 / 59.5 ・ 勝ち 21.5 / 81.7 | 18.0 / 77.8 ・ 勝ち 22.0 / 114.6 | 18.0 / 67.1 ・ 勝ち 22.2 / 103.5 |
+| ATTACK(回 / 倒した体数) | 2.5 / 10.1 ・ 勝ち 3.6 / 13.9 | 2.4 / 11.2 ・ 勝ち 3.2 / 15.3 | 2.1 / 9.9 ・ 勝ち 3.0 / 14.1 |
+| ATTACK を使った試合 | 67% | 80% | 78% |
+| ADD_PATH(回 / 試合、使った試合) | 0.6、14% | 0.2、18% | 0.7、37% |
+| ユニット T6 / T12 | 9.7 / 22.7 | 9.4 / 22.1 | 9.4 / 22.0 |
+| 失った / 倒した(囲み) | 9.9 / 10.5 | 11.1 / 12.6 | 12.4 / 10.3 |
+| 平均ターン | 36.9 | 36.6 | 36.0 |
+| 相手が勝った時の v4 の負け方 | 得点不能 62%、全滅 25%、80% 支配 13% | 得点不能 82%、全滅 18% | 得点不能 64%、全滅 34%、80% 支配 2% |
+| 相手が負けた時の負け方 | 80% 支配 65%、得点不能 25%、全滅 6% | 80% 支配 71%、得点不能 27%、全滅 2% | 80% 支配 53%、得点不能 30%、全滅 17% |
+
+- v4 の側も本物に近い: 本物の v4(Gold)は取得 T10 18.0、SPAWN 46.8、ATTACK 1.7 / 7.5。`mimic_gold` との試合の v4 は 16.9、48.8、1.8 / 8.3
+- **違う点**: 勝った試合の SPAWN が多い(114.6 対 81.7。本物はターン15 から SPAWN が減るが、まね bot は使える三角形を全部使い続ける)。`mimic_gold_saver` は SPAWN の総数は近いが、そのぶん弱くなる(v4 が 49〜53%)。v4 の負け方で「80% 支配された」が無い(本物 13%)。ADD_PATH の回数が少ない(1試合 0.2 対 0.6)。ADD_PATH の 1 割ほど(122 回中 13 回)は審判に通らない(同じターンの他の道と交差するなど。却下の行は出ない)
+
+#### 一致率(本物の Gold の相手が v4 に勝った 139 試合)
+
+`GOLD_RESULT=win sh sparring/tests/mimic_eval.sh compare_gold <style> --set searchMs=4`(全 249 試合は `GOLD_RESULT` なし)。項目は Silver 上位型の表と同じ。
+
+| style | ターン | SPAWN 数一致 | SPAWN/ターン 本物 / まね | 持っている三角形の一致 | SPAWN 三角形一致 | MOVE/ターン 本物 / まね | 1体 MOVE 本物 / まね | 1歩の一致 | 行き先の家の一致 | ATTACK ターン一致 | ATTACK/100ターン 本物 / まね | 的の一致 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| **mimic_gold** | 1-5 | 100% | 1.4 / 1.4 | 100% | 100% | 4.1 / 4.1 | 98% / 98% | 58% | 67% | 100% | 0 / 0 | - |
+| **mimic_gold** | 6-15 | 88% | 2.7 / 3.1 | 87% | 93% | 15.5 / 14.6 | 87% / 82% | 41% | 51% | 96% | 8.9 / 7.7 | **68%** |
+| **mimic_gold** | 16- | 62% | 2.3 / 3.7 | 70% | 70% | 24.2 / 21.4 | 81% / 72% | 35% | 46% | 86% | 13.2 / 16.6 | **49%** |
+| mimic_gold_saver | 6-15 | 79% | 2.7 / 2.8 | 84% | 91% | 15.5 / 14.6 | 87% / 82% | 41% | 51% | 96% | 8.9 / 7.7 | 68% |
+| mimic_gold_saver | 16- | 31% | 2.3 / 2.1 | 68% | 57% | 24.2 / 21.0 | 81% / 72% | 34% | 46% | 86% | 13.2 / 16.6 | 49% |
+| (比較)mimic_silver | 6-15 | 85% | 2.7 / 3.1 | 86% | 92% | 15.5 / 14.7 | 87% / 82% | 40% | 50% | 92% | 8.9 / **0.7** | **9%** |
+| (比較)mimic_silver | 16- | 62% | 2.3 / 3.8 | 69% | 70% | 24.2 / 21.5 | 81% / 72% | 34% | 45% | 87% | 13.2 / 12.5 | 41% |
+| mimic_gold(全 249 試合) | 6-15 | 91% | 2.2 / 2.4 | 88% | 94% | 13.7 / 13.1 | 88% / 83% | 41% | 51% | 96% | 6.2 / 5.9 | 64% |
+| mimic_gold(全 249 試合) | 16- | 77% | 1.4 / 2.2 | 71% | 73% | 17.5 / 16.0 | 82% / 74% | 34% | 46% | 91% | 8.9 / 12.0 | 51% |
+
+- **ATTACK が本物に近づいた**: ターン 6〜15 の数が 0.7 → 7.7 / 100 ターン(本物 8.9)、的の一致が 9% → 68%。ターン 16 以降はやや多い(16.6 対 13.2)
+- 動かし方(1歩 41%、行き先 51%)と序盤の SPAWN は Silver 上位型と同じ。動き方の細部は再現できていない
+- 一致率は「その局面で本物と同じ手を出すか」なので、予測を軽くしても動きはほとんど変わらない(重みは計算量の少ない対戦で効く)
+
+#### 使い方
+
+```
+python tests/evaluate.py v5 --league 3 --cg-compute --gold     # Gold の条件(標準の相手 + Gold 型 3 種類、CodinGame 相当の計算量)
+sh sparring/tests/mimic_eval.sh real_gold                      # 本物の Gold の相手のターンごとの平均(WSL)
+GOLD_RESULT=win sh sparring/tests/mimic_eval.sh compare_gold mimic_gold --set searchMs=4   # 一致率(WSL)
+```
+
+結果: `reports/eval/v4_L3_s1n50_cgc_20261106_024308.md`(v4: mimic_gold 44%、_saver 49%、_strong 1%)、`reports/eval/v5_L3_s1n50_cgc_20261106_024428.md`(v5: 99%、99%、76%)。調整の途中の結果とログはメインの作業フォルダの `logs/mimic_gold/`(git に入れない)。
+
 ### ファイル
 
 | ファイル | 内容 |
 |---|---|
-| `mimic.cpp` | まね bot の C++ 版(対戦テスト用)。Silver 上位型は `namespace top`、Bronze 上位型はその上 |
+| `mimic.cpp` | まね bot の C++ 版(対戦テスト用)。Silver 上位型・Gold 型は `namespace top`、Bronze 上位型はその上 |
 | `mimic.py` | 読む用の Python 版(同じ手順の番号。Silver 上位型は `TopEngine`) |
-| `tests/mimic_compare.cpp` | 一致率を測る道具。シミュレーターのソースを `#include` してビルドする。`--split 5,15`(ターンの区切りごとの表)、`--since` / `--until`(game_id の範囲)、`--prefix`(ファイル名)、`--league`、`--trace` / `--trace-avg`(ターンごとの両者の数字、取得の中身、1軒の数)、`--top N` / `--top-name S`(シミュレーターのログで、まね bot の座席を指定)、`--players`、`--max-turn` / `--min-turn`、`--dump` |
-| `tests/mimic_eval.sh` | 一致率・ターンごとの数字をまとめて回す(WSL)。`build`、`real`、`trace`、`compare`、`compare_battle`、`compare_bronze` |
+| `tests/mimic_compare.cpp` | 一致率を測る道具。シミュレーターのソースを `#include` してビルドする。`--split 5,15`(ターンの区切りごとの表)、`--since` / `--until`(game_id の範囲)、`--prefix`(ファイル名)、`--league`、`--trace` / `--trace-avg`(ターンごとの両者の数字、取得の中身、1軒の数)、`--top N` / `--top-name S`(シミュレーターのログで、まね bot の座席を指定)、`--players`、`--max-turn` / `--min-turn`、`--dump`、`--agent N`(自分の agent_id で絞る)、`--result win\|loss`(上位側の勝ち・負けで絞る) |
+| `tests/mimic_eval.sh` | 一致率・ターンごとの数字をまとめて回す(WSL)。`build`、`real`、`trace`、`compare`、`compare_battle`、`compare_bronze`、`real_gold`、`compare_gold`(Gold は v4 のランキング戦、`GOLD_RESULT=win\|loss`) |
 | `tests/mimic_stats.py` | 前の版の序盤の数字(今は `tests/log_stats.py` を呼ぶだけ) |
 
 ### Bronze 上位型(前の版)の記録

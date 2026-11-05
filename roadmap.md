@@ -13,7 +13,7 @@ v1 の後に検討する改良点と、その進み具合。状態は `未着手
    - v2 に含めるもの: **A-1・A-2・A-4・A-5、1ターンに複数の SPAWN(F-19)、囲まれにくい置き方(F-20)**
 3. v2 ができたら、シミュレーターと上位プレイヤー相手のテストで効果を確かめる
 4. D-14〜16 は、その後で検討する
-5. **Gold での優先順位**(2026-11-05 の Gold のログ分析から。詳細はレポート): ① B-6・C-10(ATTACK の守りと活用)と序盤の取得・SPAWN の量(D 系)を並行 → ② Gold 型のまね bot をシミュレーターに足して測る → ③ B-8(相手の ADD_PATH への備え)→ ④ C-11(自分の ADD_PATH)→ ⑤ B-7・C-12(REMOVE_PATH。実戦で 0 回)
+5. **Gold での優先順位**(2026-11-05 の Gold のログ分析から。詳細はレポート): ① B-6・C-10(ATTACK の守りと活用)と序盤の取得・SPAWN の量(D 系)を並行 → ② Gold 型のまね bot をシミュレーターに足して測る → ③ B-8(相手の ADD_PATH への備え)→ ④ C-11(自分の ADD_PATH)→ ⑤ B-7・C-12(REMOVE_PATH。実戦で 0 回)。②は E-25 で完了(2026-11-06)
 
 ## 開発の分担
 
@@ -69,6 +69,7 @@ v1 の後に検討する改良点と、その進み具合。状態は `未着手
 | E-21 | v2 を上位5人と対戦させ、上位の bot の動きを調べる(まね bot 用のルール) | 完了 | Sonnet。レポート: [reports/2026-11-03_E21_top_bots_study.md](reports/2026-11-03_E21_top_bots_study.md) |
 | E-22 | Silver 上位の調査 | 完了 | レポート: [reports/2026-11-03_E22_silver_top_study.md](reports/2026-11-03_E22_silver_top_study.md) |
 | E-23 | テストのやり方の見直し(標準評価・総当たり・cg_test・ログ分析、WSL で実行) | 完了 | 使い方: [tests/README.md](tests/README.md)。総当たりの結果: [reports/2026-11-04_round_robin.md](reports/2026-11-04_round_robin.md) |
+| E-25 | Gold 型のまね bot(v4 の Gold のランキング戦 249 試合から。`mimic_gold`・`mimic_gold_saver`・`mimic_gold_strong`) | 完了 | Opus。ターン8から ATTACK、リードしたら ADD_PATH、予測1段。CodinGame 相当の計算量(`--cg-compute`)で v4 の勝率 44%(本物の Gold は 44%)。手元の計算量だと v4 が 100% 勝つ(本物とかけ離れる)。Gold の評価は `python tests/evaluate.py <bot> --league 3 --cg-compute --gold`。[sparring/README.md](sparring/README.md) の「Gold 上位型」 |
 
 ### F. E-18 で見つかった新しい項目
 
@@ -114,3 +115,4 @@ v1 の後に検討する改良点と、その進み具合。状態は `未着手
 | 2026-11-05 | v4 が Gold に昇格(18:07 日本時間、提出から約 5 時間 40 分)。18:51 時点で Gold 内 約 256〜264 / 356、Gold でのランキング戦は 158 戦 68勝90敗(43%)。次のリーグが開くのは 2026-11-07 18:00 日本時間(progress の next_league_opens_at が 2026-11-07 09:00Z) |
 | 2026-11-05 | Gold のルールとコマンドを調べた(リーグ対応: Bronze=1、Silver=2、Gold=3。Gold = ADD_PATH・REMOVE_PATH と `linkable` が増えるだけ)。v4 の Gold のランキング戦 172 試合を分析(74勝98敗): 相手は ATTACK 66%・ADD_PATH 3%・REMOVE_PATH 0。v4 の負けは序盤の取得の遅れと ATTACK・囲みでの壊滅。シミュレーター(`--league 3`)と v4 は Gold の入力に対応済み。B-6・C-10 を最優先に再整理([reports/2026-11-05_gold_rules_and_commands.md](reports/2026-11-05_gold_rules_and_commands.md))。`tests/log_stats.py` に ADD_PATH・REMOVE_PATH・`--agent`・`--result`・終わり方の表を追加 |
 | 2026-11-06 | v5 完成、develop にマージ(未提出)。CodinGame は手元の約 1/8〜1/17 しか計算できないと分かり(O3 の pragma で約 2.2 倍)、`tests/evaluate.py --cg-compute` を追加。予測の深さを計算量で選ぶ(CodinGame では 2)、40ms、`W_DIST` 1、予測した盤面での ATTACK への守り(B-6、効果は手元では測れず)。Gold で v4 と同じ seed の 7 人: v5 5勝2敗、v4 3勝4敗。標準評価で v4 に 68%、Silver 型まね bot 85〜97%(v4 は 73〜92%)。[versions/v5/README.md](versions/v5/README.md) |
+| 2026-11-06 | E-25 Gold 型のまね bot が完了、develop にマージ。v4 の Gold のランキング戦を 249 試合に更新(v4 は 44%。ADD_PATH を使う相手が 34 試合に増え、うち 28 試合は相手の勝ち)。CodinGame 相当の計算量で v4 は mimic_gold に 44%(本物 44%)、v5 は 99%。`evaluate.py --gold` を追加 |
