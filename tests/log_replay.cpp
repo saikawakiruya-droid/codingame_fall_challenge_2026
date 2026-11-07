@@ -254,10 +254,21 @@ int main(int argc, char** argv) {
         if (shadow) shadow->stop();
         if (shadowErr) {
             std::string fname = std::filesystem::u8path(path).filename().u8string();
+            // 1 行が 2 ターンの読み取りに分かれることがあるので、全部をつないでから行に分ける(ターンは行の始まりの所)
+            std::string all;
+            std::vector<std::pair<size_t, int>> starts;  // (all の中の位置, ターン)
             for (size_t t = 0; t < turns.size(); t++) {
-                std::istringstream es(turns[t].shadowErr);
-                std::string line;
-                while (std::getline(es, line)) fprintf(shadowErr, "%s\t%d\t%s\n", fname.c_str(), (int)t + 1, line.c_str());
+                starts.push_back({all.size(), (int)t + 1});
+                all += turns[t].shadowErr;
+            }
+            size_t pos = 0, si = 0;
+            while (pos < all.size()) {
+                size_t e = all.find('\n', pos);
+                if (e == std::string::npos) e = all.size();
+                while (si + 1 < starts.size() && starts[si + 1].first <= pos) si++;
+                fprintf(shadowErr, "%s\t%d\t%s\n", fname.c_str(), starts.empty() ? 0 : starts[si].second,
+                        all.substr(pos, e - pos).c_str());
+                pos = e + 1;
             }
         }
         Snapshot last = snap(g.board);
