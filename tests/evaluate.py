@@ -204,15 +204,15 @@ def main():
                "| 相手 | ターン数 | 1ターン目の最大 ms | 2ターン目以降の最大 ms | 締め切りを過ぎた最大 µs(v8 以降) | 遅いターン |",
                "|---|---|---|---|---|---|"]
         for o, _ in results:
-            tl = []
+            tlog = []  # (tl は上の制限時間の文字列なので別の名前)
             for p in glob.glob(os.path.join(work, o.name, "*.log")):
                 with open(p, encoding="utf-8", errors="replace") as f:
-                    tl += [(os.path.basename(p),) + x for x in simlib.parse_time_log(f.read())]
-            later = [x for x in tl if x[1] > 1]
-            first = [x[2] for x in tl if x[1] == 1]
+                    tlog += [(os.path.basename(p),) + x for x in simlib.parse_time_log(f.read())]
+            later = [x for x in tlog if x[1] > 1]
+            first = [x[2] for x in tlog if x[1] == 1]
             over = [int(m.group(1)) for x in later for m in [re.search(r"over_us (-?\d+)", x[5])] if m]
             w = max(later, key=lambda x: x[2]) if later else None
-            md.append(f"| {o.name} | {len(tl)} | {max(first) if first else '-'} | {w[2] if w else '-'} | "
+            md.append(f"| {o.name} | {len(tlog)} | {max(first) if first else '-'} | {w[2] if w else '-'} | "
                       f"{max(over) if over else '-'} | {f'{w[0]} ターン {w[1]}' if w else '-'} |")
     md_path = os.path.join(out, run + ".md")
     with open(md_path, "w", encoding="utf-8") as f:
