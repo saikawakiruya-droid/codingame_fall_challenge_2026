@@ -85,8 +85,8 @@ static int ATKR_FREE = 2;  // W_ATKR counts the units above this many on a house
 // (v9, C-10) ATTACK-ready shapes: a triangle we hold (not used this turn) with our units on its 3 corners at the end of
 // the turn can ATTACK next turn. W_ARMED points per enemy unit above 3 (the units the ATTACK spends) on each house
 // next to such a triangle holding at least ARMED_MIN enemy units. ARMED_MIN = 0: W_ARMED per such triangle instead
-static int W_ARMED = 0;
-static int ARMED_MIN = 4;
+static int W_ARMED = 1;   // (v9) sweeps: 0, 1, 2, 4, 8 and ARMED_MIN 0, 3, 4 all within the noise; 1 with ARMED_MIN 3 looked best
+static int ARMED_MIN = 3;
 static int CHECK_EVAL = 0;   // local tests: also compute the plain evaluate and report a different score
 static int FAST_EVAL = 1;    // local tests: 0 uses only the plain evaluate (to compare the speed)
 

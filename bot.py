@@ -95,8 +95,8 @@ ATKR_FREE = 2       # W_ATKR で数えるのは、相手が ATTACK できる家�
 # (v9、C-10)ATTACK できる形: ターンの終わりに 3つの角すべてに自分のユニットがいる、持っている(このターンに使っていない)
 # 三角形は、次のターンに ATTACK できる。その三角形の角の隣で、相手のユニットが ARMED_MIN 体以上いる家ごとに、
 # (相手のユニット − 3)× W_ARMED 点(3 は ATTACK で使う自分のユニット)。ARMED_MIN = 0 なら、そういう三角形 1つにつき W_ARMED 点
-W_ARMED = 0
-ARMED_MIN = 4
+W_ARMED = 1         # (v9)0・1・2・4・8、ARMED_MIN 0・3・4 を試してどれも誤差の範囲。1・ARMED_MIN 3 が少し良く見えた
+ARMED_MIN = 3
 
 
 class Tri:
