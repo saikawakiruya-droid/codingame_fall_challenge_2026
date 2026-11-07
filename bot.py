@@ -1,12 +1,15 @@
 """Fall Challenge 2026 bot v8(読む用の Python 版)。
 
 v8: v7 と同じ手で、時間を安全にした(v7 は Gold のランキング戦 293 試合のうち 2 試合で時間切れ。ターン 9 と 12)。
-  v7 は手順 7 の探索で、時計を 8 体ごと・16 回ごとにしか見ず、SPAWN の角の探索では見ていなかったので、
-  遅いターン(マシンが混んでいる時)に締め切りを過ぎることがあった。v8 は
-  - 1 回評価するごとに時計を見る(sweep のユニット・SPAWN の角、step7_refine の試し)
+  v7 は手順 7 の探索で、時計を 8 体ごと・16 回ごとにしか見ず、SPAWN の角の探索・手順 1〜6 では見ていなかったので、
+  遅いターン(マシンが混んでいる時)に締め切りを過ぎて続けることがあった。v8 は
+  - 探索の締め切り(SEARCH_MS)の見方は v7 のまま(1 回評価するごとに締め切りで打ち切ると弱くなった。
+    小さい予測は、締め切りの後の数体分の探索に頼っていた)
+  - その上に「ターンの絶対の締め切り」HARD_MS(最初の入力の行から 42ms)を置き、1 回評価するごとに見て、
+    過ぎたらすぐやめる(まだ始めていない予測は飛ばす)。普通のターンでは届かない
   - 予測(手順 0)の締め切りを、その側の締め切りより後にしない
   - ターンの時計を、そのターンの最初の入力の行を読んだ時から始める(v7 は入力を全部読んでから)
-  - 持ち時間 SEARCH_MS を 40 → 35ms(制限 50ms)
+  - 持ち時間 SEARCH_MS を 40 → 38ms(制限 50ms)
   C++ 版では時間の記録(TIME_LOG)を、ファイルを書き換えずに `#define FC_TIME_LOG 1` か引数 TIME_LOG=1 で出せる
 
 以下は v7 の説明。
@@ -80,7 +83,8 @@ W_NEAR = 1          # 次のターンに取れそうな三角形1つ(どの角�
 NEAR_MISSING = 2    # W_NEAR で数えるのは、まだ自分のものでない角がこの数以下の三角形だけ
 CAP_THREAT = 1      # 1: 角に送る数を、隣にいる相手の数にも合わせる
 W_DIST = 1          # ユニットと、計画した目的地との距離 1歩ごと(v5 で 2 → 1)
-SEARCH_MS = 35      # 手順 7 の持ち時間(ターンの始めから。v5 で 30 → 40、v8 で 40 → 35)
+SEARCH_MS = 38      # 手順 7 の持ち時間(ターンの始めから。v5 で 30 → 40、v8 で 40 → 38)
+HARD_MS = 42        # (v8)ターンの絶対の締め切り(最初の入力の行から)。1 回評価するごとに見る
 TIME_SCALE = 100    # 手元のテスト用: 持ち時間の %(C++ 版の TIME_SCALE。12 で CodinGame 相当の計算量)
 PRED_SHARE = 30     # 持ち時間のうち、相手の予測に使う割合(%)
 W_UNSAFE = 0        # (G-24)相手がどう動いても囲まれうる家にいるユニット1体(試したが弱くなったので 0)
@@ -146,6 +150,15 @@ class Input:
             self.tris.append((a, b, c, o, mc, oc))
         for _ in range(int(next(lines))):
             next(lines)  # linkable(Silver では 0 件)
+
+
+# (v8)ターンの絶対の締め切り(perf_counter の値)。main がターンごとに決める
+hard_deadline = float("inf")
+
+
+def past_hard():
+    """(v8)ターンの絶対の締め切りを過ぎたか"""
+    return time.perf_counter() >= hard_deadline
 
 
 class Game:
@@ -920,9 +933,13 @@ class Game:
         if not self.units:
             return
         rng = random.Random(12345 + self.turn)
+        it = 0
         while True:
-            if time.perf_counter() >= deadline:  # (v8) 毎回見る(v7 は 16 回ごと)
+            if it % 16 == 0 and time.perf_counter() >= deadline:
                 break
+            if past_hard():  # (v8) 絶対の締め切りは毎回見る
+                break
+            it += 1
             k = 2 + rng.randrange(2)
             undo = []
             for _ in range(k):
@@ -958,7 +975,7 @@ class Game:
                 for v in [u.from_] + self.adj[u.from_]:
                     if v == keep:
                         continue
-                    if time.perf_counter() >= deadline:  # (v8) 1 回評価するごとに見る(v7 は 8 体ごと)
+                    if past_hard():  # (v8) 絶対の締め切りは 1 回評価するごとに見る
                         late = True
                         break
                     u.at = v
@@ -974,6 +991,8 @@ class Game:
                     tried.add(key)
                 if late:
                     break
+                if k % 8 == 7 and time.perf_counter() >= deadline:
+                    break
             for k in range(len(self.spawns)):
                 keep = self.spawn_at[k]
                 best_at, best = keep, cur
@@ -981,7 +1000,7 @@ class Game:
                 for c in range(3):
                     if c == keep:
                         continue
-                    if time.perf_counter() >= deadline:  # (v8) SPAWN の角でも見る(v7 は見ない)
+                    if past_hard():  # (v8) SPAWN の角でも絶対の締め切りを見る
                         late = True
                         break
                     self.spawn_at[k] = c
@@ -1031,6 +1050,8 @@ def plan_side(inp, turn, swap, depth, deadline):
     if ks:
         share = total * PRED_SHARE / 100 / len(ks)
         for k in ks:
+            if past_hard():  # (v8) この予測の時間は残っていない
+                break
             # (v8) 予測の締め切りは、この側の締め切りより後にしない
             e = plan_side(inp, turn, not swap, k, min(deadline, time.perf_counter() + share))
             ends.append((pred_weight(k), e.end_positions()))
@@ -1065,6 +1086,9 @@ def main():
             return
         start = inp.arrived  # (v8) v7 は入力を全部読んでから時計を始めていた
         budget = (0.4 if turn == 1 else SEARCH_MS / 1000) * TIME_SCALE / 100
+        # (v8) 絶対の締め切り: 持ち時間の後に HARD_MS - SEARCH_MS(この余裕は TIME_SCALE で縮めない。実時間の遅れのためなので)
+        global hard_deadline
+        hard_deadline = start + budget + (HARD_MS - SEARCH_MS) / 1000
         # 0〜7. 相手の動きを予測して(手順 0 は plan_side の中)、こちらのターンを計画する
         g = plan_side(inp, turn, False, depth, start + budget)
         if turn == 1 and DEPTH_AUTO:
