@@ -21,6 +21,7 @@ bot のテストは、すべてこのリポジトリのスクリプトを実行�
 | まね bot の一致率 | まね bot が、まねた上位プレイヤーと同じ手を出すか(実際のログの各ターンで比べる) | `python tests/mimic_compare.py mimic_spawner [--players Arnaud.Net]` | 画面のみ |
 | 総当たり | 全 bot(v1、v2、まね bot 3、練習相手 12 の 17 個。`--add v3` で追加)どうしの勝率表・順位表 | `python tests/round_robin.py [--league 2] [-n 20]` | `logs/round_robin/L<リーグ>_s<seed>n<数>/`(組ごとの CSV と `summary.md`) |
 | **標準評価** | 新しいバージョンを、決まった相手・seed・試合数・リーグで前のバージョンと同じ物差しで測る | `python tests/evaluate.py v3`(下を参照) | `reports/eval/`(Markdown・CSV・`history.csv`) |
+| 負けの診断 | CodinGame のログ(ランキング戦など)で、負けがいつ・何で決まったか(ユニット差・三角形差の推移、囲み・ATTACK で失った数の区間別、序盤で離された / 後で崩れた の型、相手の順位の帯別、相手の ADD_PATH)。`--boards` で ATTACK の構え・機会・撃った割合も(v9 の診断) | `python tests/loss_study.py --glob "battle_v7_*.log" [--boards] [--games]` | 画面 |
 | 重みの比べ方 | 1つの bot の設定(`NAME=VALUE` の引数)をいくつか、同じ相手・seed で順番に回して 1つの表にする(試作の途中用。標準評価の代わりではない) | `python tests/sweep.py current --cfg base= --cfg "sur4=W_SUR=4" --only v5,v4 [--league 3] [-n 50] [--cg-compute]` | `logs/sweep/<名前>_<条件>_<日時>/summary.md`(と設定・相手ごとの CSV、写した bot のソース) |
 | CodinGame のテストゲーム | 本物のサーバーで、ボスや他のプレイヤーと対戦する | `python tests/cg_test.py v3 --opponent boss`(下を参照) | `logs/test_<game_id>_<bot名>.log` |
 | ランキング戦のログの取得 | 提出した bot のランキング戦のログを集める(テストゲームの回数を使わない) | `python tools/fetch_battles.py`(取得する提出は中の `SUBS` で指定。スクリプトのあるチェックアウトの `logs/` に書くので、メインの作業フォルダで実行する) | `logs/battle_<版>_<game_id>.log`、`logs/battles_index.json` |
@@ -92,6 +93,7 @@ python tests/log_stats.py --glob "battle_v4_*.log" --agent 6849502 --player me -
 | `log_replay.cpp` | ログを再生して 1ターン1行の CSV を出す(`log_stats.py` が使う)。`--dump FILE` で各ターン開始時の盤面を JSON 行で出す(`board_study.py` が使う) |
 | `board_study.py` | 盤面の特徴と勝ち負けの関係 |
 | `sweep.py` | 重みの比べ方(設定を順番に回して 1つの表に) |
+| `loss_study.py` | 負けの診断(いつ・何で負けが決まったか、ATTACK の構えと機会) |
 | `log_stats.py` | ログ分析 |
 | `mimic_compare.py` | まね bot の一致率(`sparring/tests/mimic_compare.cpp` をビルドして動かす) |
 
