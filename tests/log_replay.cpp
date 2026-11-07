@@ -13,6 +13,8 @@
 //                     units([自分0, 相手1] の家ごと)、nb(家ごとの隣)、tri([a, b, c, owner, can0, can1])、score
 //   --shadow CMD      各ターン、プレイヤー P(既定: 自分の側。無ければ 0)と同じ入力を bot CMD にも渡して応答時間を測る
 //                     (bot の手は盤面に反映しない)。列 shadow_ms に入る
+//   --shadow-stderr FILE  shadow の bot の標準エラーを FILE に書く(1行ずつ「ログのファイル名<TAB>ターン<TAB>行」。
+//                     bot が出力の後に書いた行は次のターンの分に入ることがある。tests/timing.py が使う)
 //
 // 盤面は各ターンの入力を渡す直前(= ターン開始時)のもの。事件(captured / surrounded / spawned / attacked / エラー)は、
 // そのターンの手を処理してから次のターンの入力までに summary に出たもの(ターン 0 = 最初の入力の前)。
@@ -60,6 +62,7 @@ struct Turn {
     std::string cmd[2];
     bool asked[2] = {false, false};
     double shadowMs = -1;
+    std::string shadowErr;
 };
 
 // ログの手を返す。ターン開始時の盤面を記録し、shadow の bot があれば同じ入力を渡して時間を測る
@@ -83,7 +86,10 @@ public:
             std::string so, se;
             double sms = 0;
             if (!shadow_->play(frame, input, firstTurn, so, se, sms)) shadowDead_ = true;
-            else t.shadowMs = sms;
+            else {
+                t.shadowMs = sms;
+                t.shadowErr += se;
+            }
         }
         return true;
     }
@@ -178,7 +184,7 @@ int main(int argc, char** argv) {
     std::string shadowCmd;
     int shadowPlayer = -1, leagueOpt = 0;
     bool boards = false;
-    std::string dumpPath;
+    std::string dumpPath, shadowErrPath;
     std::vector<std::string> paths;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
@@ -187,10 +193,11 @@ int main(int argc, char** argv) {
         else if (a == "--league" && i + 1 < argc) leagueOpt = std::stoi(argv[++i]);
         else if (a == "--boards") boards = true;
         else if (a == "--dump" && i + 1 < argc) dumpPath = argv[++i];
+        else if (a == "--shadow-stderr" && i + 1 < argc) shadowErrPath = argv[++i];
         else paths.push_back(a);
     }
     if (paths.empty()) {
-        fprintf(stderr, "usage: log_replay [--league N] [--shadow CMD --shadow-player P] <log or folder> ...\n");
+        fprintf(stderr, "usage: log_replay [--league N] [--shadow CMD --shadow-player P [--shadow-stderr FILE]] <log or folder> ...\n");
         return 2;
     }
     std::vector<std::string> files;
@@ -214,6 +221,7 @@ int main(int argc, char** argv) {
            "new_owned,new_corner3,new_corner2,new_corner01,shadow_ms\n");
     int okFiles = 0;
     FILE* dump = dumpPath.empty() ? nullptr : fopen(dumpPath.c_str(), "w");
+    FILE* shadowErr = shadowErrPath.empty() ? nullptr : fopen(shadowErrPath.c_str(), "w");
     for (auto& path : files) {
         CgLog log;
         std::string error;
@@ -244,6 +252,25 @@ int main(int argc, char** argv) {
         g.agents[1] = &a1;
         g.run();
         if (shadow) shadow->stop();
+        if (shadowErr) {
+            std::string fname = std::filesystem::u8path(path).filename().u8string();
+            // 1 行が 2 ターンの読み取りに分かれることがあるので、全部をつないでから行に分ける(ターンは行の始まりの所)
+            std::string all;
+            std::vector<std::pair<size_t, int>> starts;  // (all の中の位置, ターン)
+            for (size_t t = 0; t < turns.size(); t++) {
+                starts.push_back({all.size(), (int)t + 1});
+                all += turns[t].shadowErr;
+            }
+            size_t pos = 0, si = 0;
+            while (pos < all.size()) {
+                size_t e = all.find('\n', pos);
+                if (e == std::string::npos) e = all.size();
+                while (si + 1 < starts.size() && starts[si + 1].first <= pos) si++;
+                fprintf(shadowErr, "%s\t%d\t%s\n", fname.c_str(), starts.empty() ? 0 : starts[si].second,
+                        all.substr(pos, e - pos).c_str());
+                pos = e + 1;
+            }
+        }
         Snapshot last = snap(g.board);
         int fs0 = log.hasScores ? log.scores[0] : g.board.score[0];
         int fs1 = log.hasScores ? log.scores[1] : g.board.score[1];
@@ -371,6 +398,7 @@ int main(int argc, char** argv) {
         okFiles++;
     }
     if (dump) fclose(dump);
+    if (shadowErr) fclose(shadowErr);
     fprintf(stderr, "log_replay: %d / %d logs\n", okFiles, (int)files.size());
     return okFiles ? 0 : 1;
 }

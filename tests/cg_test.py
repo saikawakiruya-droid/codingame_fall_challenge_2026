@@ -12,6 +12,9 @@
                ニックネーム(--list-opponents の名前。大文字小文字は問わない)。複数指定すると順番に回す
   -n           試合数(既定 1)   --seed  マップの seed(game_options の seed=N)
   --wait       回数の上限に当たった時、止まらずに空くまで待つ
+  --time-log   bot の時間の記録(TIME_LOG)を標準エラーに出させて送る。bot.cpp は書き換えず、送るソースだけをメモリの上で変える
+               (v8 以降は先頭に `#define FC_TIME_LOG 1`、v5〜v7 は `static int TIME_LOG = 0;` を 1 に)。
+               試合の後に、ログの標準エラーから 1ターンの ms(最大・1ターン目)と締め切りを過ぎた時間(over_us)を出す
 
 自動で守るルール:
   - **テストゲームは全部合わせて 1時間に 30 回以内**(相手を問わない。全エージェント共通)。メインの作業フォルダの
@@ -304,6 +307,7 @@ def main():
     ap.add_argument("--seed", type=int)
     ap.add_argument("--wait", action="store_true")
     ap.add_argument("--list-opponents", action="store_true")
+    ap.add_argument("--time-log", action="store_true", help="送るソースで TIME_LOG を有効にする(ファイルは変えない)")
     args = ap.parse_args()
 
     api = Api()
@@ -320,6 +324,12 @@ def main():
     if not args.opponent:
         sys.exit("--opponent を指定する(boss / agent_id / ニックネーム)")
     bot, lang, code = resolve_bot(args.bot, args.name, args.lang)
+    if args.time_log:
+        code = simlib.with_time_log_source(code)
+        if code is None:
+            sys.exit("この bot には時間の記録(TIME_LOG)が無い")
+        if not args.name:
+            bot += "_tl"
     targets = [resolve_opponent(o, opps, ch.get("league")) for o in args.opponent]
     rec = recent(read_records(), time.time())
     print(f"bot {bot}({lang})、{args.n} 試合、直近1時間のテストゲーム {len(rec)} / {HOURLY_CAP}")
@@ -345,6 +355,17 @@ def main():
               f"(自分のターン {turns})  ログ: logs/{os.path.basename(path)}")
         for e in errs[:5]:
             print("    ", e)
+        if args.time_log:
+            # 自分の側の標準エラーだけ(相手の標準エラーはログに入らない)
+            tl = simlib.parse_time_log(text)
+            later = [x for x in tl if x[0] > 1]
+            first = [x for x in tl if x[0] == 1]
+            over = [int(m.group(1)) for x in later for m in [re.search(r"over_us (-?\d+)", x[4])] if m]
+            if tl:
+                worst = max(later, key=lambda x: x[1]) if later else None
+                print(f"    時間: 記録 {len(tl)} ターン、1ターン目 {first[0][1] if first else '-'}ms、"
+                      f"2ターン目以降の最大 {worst[1] if worst else '-'}ms(ターン {worst[0] if worst else '-'}、"
+                      f"ユニット {worst[2] if worst else '-'})" + (f"、締め切りを過ぎた最大 {max(over)}µs" if over else ""))
         lim = (d.get("limits") or {}).get("test_games") or {}
         if lim:
             print(f"    CodinGame の残り: {lim.get('remaining')}({lim.get('name')})")

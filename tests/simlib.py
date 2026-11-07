@@ -202,15 +202,19 @@ def versions():
 class Bot:
     """name: 表に出す名前、src: C++ のソース、args: 実行ファイルに付ける引数。"""
 
-    def __init__(self, name, src, args=""):
+    def __init__(self, name, src, args="", flags=None):
         self.name, self.src, self.args = name, src, args
+        self.flags = flags  # None: build() の既定(-O2)。CG_FLAGS なら CodinGame と同じ最適化なしのビルド
         self.exe = None
 
     def command(self):
         if self.exe is None:
             stem = "sparring" if self.src.endswith("sparring.cpp") else "mimic" if self.src.endswith("mimic.cpp") \
                 else re.sub(r"[^A-Za-z0-9_]", "_", self.name)
-            self.exe = build(stem, self.src)
+            if self.flags is None:
+                self.exe = build(stem, self.src)
+            else:
+                self.exe = build(stem + "_cgb", self.src, flags=self.flags)
         return self.exe + (" " + self.args if self.args else "")
 
     def sha(self):
@@ -270,7 +274,51 @@ def cg_compute(bot):
         extra = "SEARCH_MS=" + ("4" if "#pragma GCC optimize" in src else "2")
     else:
         return bot
-    return Bot(bot.name, bot.src, (bot.args + " " + extra).strip())
+    return Bot(bot.name, bot.src, (bot.args + " " + extra).strip(), flags=bot.flags)
+
+
+# CodinGame は C++ を最適化のフラグなしでコンパイルする(-O0。bot の中の `#pragma GCC optimize` だけが効く)
+CG_FLAGS = ("-std=c++17", "-pthread")
+
+
+def cg_build(bot):
+    """CodinGame と同じく最適化のフラグなし(CG_FLAGS)でビルドする Bot を返す(tests/timing.py --cg-build)。
+    実行ファイルの名前に _cgb が付き、-O2 のものとは別に置く。"""
+    return Bot(bot.name, bot.src, bot.args, flags=CG_FLAGS)
+
+
+def time_log(bot):
+    """bot.cpp を書き換えずに、1ターンの時間の記録(TIME_LOG)を標準エラーに出させる Bot を返す。
+    v5 以降の bot は引数 TIME_LOG=1 を読む。それより前の bot はそのまま(時間の記録が無い)。
+    CodinGame のテストゲームでは引数を渡せないので、tests/cg_test.py --time-log が送るソースを
+    メモリの上で変える(with_time_log_source)。"""
+    src = open(bot.src, encoding="utf-8", errors="replace").read()
+    if '"TIME_LOG"' not in src:
+        return bot
+    return Bot(bot.name, bot.src, (bot.args + " TIME_LOG=1").strip(), flags=bot.flags)
+
+
+def with_time_log_source(code):
+    """CodinGame に送るソースで、時間の記録を有効にしたもの(ファイルは書かない)。
+    v8 以降は先頭に `#define FC_TIME_LOG 1` を足す(bot.cpp が `#ifndef FC_TIME_LOG` で既定 0 にしている)。
+    v5〜v7 は `static int TIME_LOG = 0;` の行を 1 にする。どちらも無ければ None。"""
+    if "FC_TIME_LOG" in code:
+        return "#define FC_TIME_LOG 1\n" + code
+    new, k = re.subn(r"static int TIME_LOG = 0;", "static int TIME_LOG = 1;", code, count=1)
+    return new if k else None
+
+
+TIME_RE = re.compile(r"turn (\d+) ms (\d+(?:\.\d+)?)(?: units (\d+))?(?: evals (\d+))?")
+
+
+def parse_time_log(text):
+    """TIME_LOG の行(「turn N ms M units U evals E ...」)を [(turn, ms, units, evals, 行), ...] にする。"""
+    out = []
+    for line in text.splitlines():
+        m = TIME_RE.search(line)
+        if m:
+            out.append((int(m.group(1)), float(m.group(2)), int(m.group(3) or 0), int(m.group(4) or 0), line.strip()))
+    return out
 
 
 # ---------------------------------------------------------------- sim match
