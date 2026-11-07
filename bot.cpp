@@ -1,4 +1,4 @@
-// Fall Challenge 2026 bot v7 (submitted language: C++).
+// Fall Challenge 2026 bot v9 (submitted language: C++).
 // bot.py is the same logic in Python, kept as the readable reference:
 // every function and numbered step below matches the same one in bot.py.
 //
@@ -19,6 +19,9 @@
 // outnumber (W_TRISK), and the free stack size next to an enemy triangle that can ATTACK (ATKR_FREE). The new
 // weights are in tenths of a point: a threat costs about (how often it really happens) x (what it costs).
 // Adopted (local sweeps, tests/sweep.py): W_SUR 10 (1 point) in place of v5's W_RISK (now 0), W_ATKR 3 -> 1
+// (v9, C-10 reconsidered) value ATTACK-ready shapes: a triangle we hold with our units on its 3 corners at the end
+// of the turn, next to an enemy stack it could ATTACK next turn (W_ARMED, scored on every board, with the enemy
+// where it stays and where it is predicted)
 // (v5) CodinGame compiles C++ without optimization flags: this pragma makes the bot about 2.2x faster there
 // (measured with TIME_LOG in a test game: 800 -> 1,800 evaluations in a 30ms turn)
 #pragma GCC optimize("O3")
@@ -79,6 +82,11 @@ static int SUR_SPAWN = 1;  // the enemy SPAWNs count in W_SUR / W_TRISK (one uni
 static int W_TRISK = 0;    // a triangle we hold whose 3 corners the enemy can all outnumber this turn (opReach;
                           // tested 5 and 20, not better: 0)
 static int ATKR_FREE = 2;  // W_ATKR counts the units above this many on a house an enemy triangle can ATTACK
+// (v9, C-10) ATTACK-ready shapes: a triangle we hold (not used this turn) with our units on its 3 corners at the end of
+// the turn can ATTACK next turn. W_ARMED points per enemy unit above 3 (the units the ATTACK spends) on each house
+// next to such a triangle holding at least ARMED_MIN enemy units. ARMED_MIN = 0: W_ARMED per such triangle instead
+static int W_ARMED = 0;
+static int ARMED_MIN = 4;
 static int CHECK_EVAL = 0;   // local tests: also compute the plain evaluate and report a different score
 static int FAST_EVAL = 1;    // local tests: 0 uses only the plain evaluate (to compare the speed)
 
@@ -909,7 +917,7 @@ struct Game {
     // (v5) the same score as evalWith, computed with 64-bit masks of houses (C++ only, for speed:
     // more local search in the same time)
     bool fast = false;
-    vector<uint64_t> adjM, triM, srcM;
+    vector<uint64_t> adjM, triM, srcM, triNbM;
     int opOfBit[64];
     uint64_t hasAdjM = 0, attackM = 0;
     long long evalCount = 0;
@@ -934,8 +942,12 @@ struct Game {
             if (!adj[h].empty()) hasAdjM |= 1ULL << h;
         }
         triM.assign(tris.size(), 0);
+        triNbM.assign(tris.size(), 0);
         for (size_t i = 0; i < tris.size(); i++)
-            for (int c : tris[i].c) triM[i] |= 1ULL << c;
+            for (int c : tris[i].c) {
+                triM[i] |= 1ULL << c;
+                triNbM[i] |= adjM[c];  // (v9) the houses an ATTACK from triangle i can hit
+            }
         attackM = 0;
         for (int h = 0; h < n; h++)
             if (attackable[h]) attackM |= 1ULL << h;
@@ -1037,6 +1049,8 @@ struct Game {
                 if (opReach[h] > my2[h]) contM |= 1ULL << h;
         // triangles
         int held = 0, ready = 0, theirs = 0, nearTri = 0, triRisk = 0;
+        int armedTri = 0;
+        uint64_t armedHit = 0;  // (v9) houses an ATTACK-ready triangle of ours can hit next turn
         for (int i = 0; i < (int)tris.size(); i++) {
             const Tri &t = tris[i];
             uint64_t tm = triM[i];
@@ -1052,6 +1066,10 @@ struct Game {
             if (o == 0) {
                 held++;
                 if (withRisk && W_TRISK > 0 && (tm & ~contM) == 0) triRisk++;
+                if (W_ARMED > 0 && !usedTri[i] && (tm & ~occMe) == 0) {
+                    if (ARMED_MIN == 0) armedTri++;
+                    else armedHit |= triNbM[i];
+                }
             } else if (o == 1) theirs++;
             else if (!meCan && emptyMe) ready++;
             // can we take it next turn? every corner ours already, or one of our units next to it
@@ -1127,11 +1145,19 @@ struct Game {
                 int h = __builtin_ctzll(m);
                 if (my2[h] > ATKR_FREE) exposed += my2[h] - ATKR_FREE;
             }
+        // (v9) what our ATTACK-ready triangles could kill next turn
+        int armed = armedTri;
+        if (W_ARMED > 0 && ARMED_MIN > 0)
+            for (uint64_t m = armedHit; m; m &= m - 1) {
+                int h = __builtin_ctzll(m);
+                if (op2[h] >= ARMED_MIN) armed += op2[h] - 3;
+            }
         long long riskTerms = -(long long)W_RISK * risky - (long long)W_ATKR * exposed - (long long)W_UNSAFE * unsafe;
         if (riskOut) *riskOut = riskTerms;
         if (tenthOut) *tenthOut = -(long long)W_SUR * sur - (long long)W_TRISK * triRisk;
         return (long long)W_TRI * (held - theirs) + (long long)W_READY * ready + (long long)W_HOUSE * houses +
-               (long long)W_KILL * killed - (long long)W_LOSS * lost + (long long)W_NEAR * nearTri + riskTerms;
+               (long long)W_KILL * killed - (long long)W_LOSS * lost + (long long)W_NEAR * nearTri + riskTerms +
+               (long long)W_ARMED * armed;
     }
 
     long long evalWith(const vector<int> &my, const vector<int> &op, bool withRisk, long long *tenthOut) {
@@ -1183,6 +1209,8 @@ struct Game {
         }
         // triangles
         int held = 0, ready = 0, theirs = 0, nearTri = 0, triRisk = 0;
+        int armed = 0;
+        vector<char> armedHit(n, 0);  // (v9) houses an ATTACK-ready triangle of ours can hit next turn
         for (int i = 0; i < (int)tris.size(); i++) {
             const Tri &t = tris[i];
             int owner = usedTri[i] ? -1 : t.owner;
@@ -1202,6 +1230,12 @@ struct Game {
                 if (withRisk && W_TRISK > 0 && opReach[t.c[0]] > my2[t.c[0]] && opReach[t.c[1]] > my2[t.c[1]] &&
                     opReach[t.c[2]] > my2[t.c[2]])
                     triRisk++;
+                if (W_ARMED > 0 && !usedTri[i] && my2[t.c[0]] > 0 && my2[t.c[1]] > 0 && my2[t.c[2]] > 0) {
+                    if (ARMED_MIN == 0) armed++;
+                    else
+                        for (int c : t.c)
+                            for (int v : adj[c]) armedHit[v] = 1;
+                }
             } else if (o == 1) theirs++;
             else if (!meCan && emptyMe) ready++;
             // can we take it next turn? every corner ours already, or one of our units next to it
@@ -1280,6 +1314,10 @@ struct Game {
             for (int h = 0; h < n; h++)
                 if (my2[h] > 0 && surroundable(h, my.data())) sur += my2[h];
         if (tenthOut) *tenthOut = -(long long)W_SUR * sur - (long long)W_TRISK * triRisk;
+        // (v9) what our ATTACK-ready triangles could kill next turn
+        if (W_ARMED > 0 && ARMED_MIN > 0)
+            for (int h = 0; h < n; h++)
+                if (armedHit[h] && op2[h] >= ARMED_MIN) armed += op2[h] - 3;
         // ATTACK next turn: a stack next to an enemy triangle that can attack loses everything
         int exposed = 0;
         if (withRisk && W_ATKR > 0)
@@ -1287,7 +1325,8 @@ struct Game {
                 if (attackable[h] && my2[h] > ATKR_FREE) exposed += my2[h] - ATKR_FREE;
         score += (long long)W_TRI * (held - theirs) + (long long)W_READY * ready + (long long)W_HOUSE * houses +
                  (long long)W_KILL * killed - (long long)W_LOSS * lost - (long long)W_RISK * risky -
-                 (long long)W_ATKR * exposed + (long long)W_NEAR * nearTri - (long long)W_UNSAFE * unsafe;
+                 (long long)W_ATKR * exposed + (long long)W_NEAR * nearTri - (long long)W_UNSAFE * unsafe +
+                 (long long)W_ARMED * armed;
         return score;
     }
 
@@ -1486,7 +1525,8 @@ int main(int argc, char **argv) {
                                 {"PRED_SHARE", &PRED_SHARE}, {"TIME_LOG", &TIME_LOG}, {"NEAR_MISSING", &NEAR_MISSING},
                                 {"W_UNSAFE", &W_UNSAFE}, {"UNSAFE_SPAWN", &UNSAFE_SPAWN},
                                 {"PRED_DEPTH", &PRED_DEPTH}, {"DEPTH_AUTO", &DEPTH_AUTO}, {"DEPTH3_EVALS", &DEPTH3_EVALS}, {"SAFE_DIST", &SAFE_DIST}, {"CHECK_EVAL", &CHECK_EVAL}, {"ATKR_PRED", &ATKR_PRED}, {"FAST_EVAL", &FAST_EVAL}, {"WP0", &WP0}, {"WP1", &WP1}, {"WP2", &WP2},
-                                {"ATK_THREAT", &ATK_THREAT}, {"ATK_DISARM", &ATK_DISARM}, {"W_SUR", &W_SUR}, {"SUR_SPAWN", &SUR_SPAWN}, {"W_TRISK", &W_TRISK}, {"ATKR_FREE", &ATKR_FREE}};
+                                {"ATK_THREAT", &ATK_THREAT}, {"ATK_DISARM", &ATK_DISARM}, {"W_SUR", &W_SUR}, {"SUR_SPAWN", &SUR_SPAWN}, {"W_TRISK", &W_TRISK}, {"ATKR_FREE", &ATKR_FREE},
+                                {"W_ARMED", &W_ARMED}, {"ARMED_MIN", &ARMED_MIN}};
     for (int i = 1; i < argc; i++) {
         string a = argv[i];
         size_t eq = a.find('=');
