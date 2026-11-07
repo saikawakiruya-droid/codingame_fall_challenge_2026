@@ -24,6 +24,7 @@ bot のテストは、すべてこのリポジトリのスクリプトを実行�
 | 重みの比べ方 | 1つの bot の設定(`NAME=VALUE` の引数)をいくつか、同じ相手・seed で順番に回して 1つの表にする(試作の途中用。標準評価の代わりではない) | `python tests/sweep.py current --cfg base= --cfg "sur4=W_SUR=4" --only v5,v4 [--league 3] [-n 50] [--cg-compute]` | `logs/sweep/<名前>_<条件>_<日時>/summary.md`(と設定・相手ごとの CSV、写した bot のソース) |
 | CodinGame のテストゲーム | 本物のサーバーで、ボスや他のプレイヤーと対戦する | `python tests/cg_test.py v3 --opponent boss`(下を参照) | `logs/test_<game_id>_<bot名>.log` |
 | ランキング戦のログの取得 | 提出した bot のランキング戦のログを集める(テストゲームの回数を使わない) | `python tools/fetch_battles.py`(取得する提出は中の `SUBS` で指定。スクリプトのあるチェックアウトの `logs/` に書くので、メインの作業フォルダで実行する) | `logs/battle_<版>_<game_id>.log`、`logs/battles_index.json` |
+| **応答時間**(v8〜) | 実際の試合のログの盤面で、bot の 1ターンの応答時間を測る(外から測った ms、bot が測った ms、締め切りを過ぎた時間、遅いターン)。CodinGame と同じ最適化なしのビルドも選べる | `python tests/timing.py v7 --cg-build --limit 80 [--glob "battle_v7_*.log"] [--args "SEARCH_MS=38"]`(下を参照) | `logs/timing/<bot>[_cgb]_<日時>.md` と `.csv`(1ターン1行) |
 | ログ分析 | ログ(CodinGame・シミュレーター)を再生し、序盤の取得数・SPAWN・MOVE・1体 MOVE・囲まれた数などを出す(E-21 の指標) | `python tests/log_stats.py [ログ or フォルダ] [--player top\|me\|0\|1\|名前]` | 画面。`--csv` で 1ターン1行 |
 | 盤面の特徴と勝ち負け | ログの各ターン開始時の盤面から局所的な特徴(持っている三角形、取られうる三角形、囲まれうるユニット、ATTACK されうるユニット、取れそうな三角形など)を数え、勝ち負けとの関係(AUC・ロジスティック回帰)と、脅威の当たり具合を出す(v6 の盤面評価の材料) | `python tests/board_study.py [--glob "battle_v5_*.log"] [--out <md>]`(既定: v4 の Gold のランキング戦 + v5 のランキング戦) | 画面(`--out` で Markdown)。盤面は `log_replay --dump` で `logs/board_study/dump.jsonl` |
 
@@ -49,6 +50,31 @@ python tests/evaluate.py v5 --league 3 --cg-compute --gold   # Gold の条件: G
 - **CodinGame 相当の計算量(`--cg-compute`)**: CodinGame は C++ を最適化なしでコンパイルし、1ターンの評価の回数は手元の約 1/17(`#pragma GCC optimize("O3")` で約 1/8)。そこで自分と相手の bot の持ち時間を縮める(`simlib.cg_compute`: `TIME_SCALE` を読む bot(v5 以降)は 12%、pragma の無い v3・v4 は `SEARCH_MS=2`、まね bot は `--set searchMs=4`、時間を使わない bot はそのまま)。条件の名前に `_cgc` が付き、標準の条件とは別。新しい版は標準評価とこの条件の両方で測る(2026-11-06、versions/v5/README.md)
 - **Gold の条件(`--league 3 --cg-compute --gold`、2026-11-06)**: 標準の相手に、Gold 型のまね bot 3種類(`mimic_gold`・`mimic_gold_saver`・`mimic_gold_strong`、`simlib.MIMIC_GOLD`)を足す。v4 の Gold のランキング戦 249 試合をもとにし、この条件で **v4 は mimic_gold に 44%(本物の Gold で 44%)**。手元の計算量(`--cg-compute` なし)では v4 が 100% 勝ってしまい本物とかけ離れるので、Gold 型は必ず `--cg-compute` と一緒に使う。`--gold` は相手を足すだけなので、ほかの相手の結果(history.csv の相手ごとの行)は前と比べられる。条件の名前は `L3_s1n50_cgc`(合計の行は `--gold` の有無で変わる)。詳しくは [sparring/README.md](../sparring/README.md) の「Gold 上位型」
 - `--stderr`(`--save-logs` と一緒に): ログに bot の標準エラーも入れる(`TIME_LOG=1` の時間・評価の回数を見る時など)。`log_stats.py --boards` で、ログの各ターン開始時の盤面と両者の手を標準エラーに出せる
+
+## 時間の記録を出す(bot.cpp を書き換えない。2026-11-07、v8)
+
+`TIME_LOG` を 1 にしたコピーを作らずに、1ターンの時間を bot の標準エラーに出させる道具。
+
+| どこで | やり方 | 仕組み |
+|---|---|---|
+| 手元の評価 | `python tests/evaluate.py v8 --league 3 --cg-time --time-log` | 評価する bot に引数 `TIME_LOG=1` を渡す(v5 以降が読む)。ログと標準エラーを `logs/eval/<実行名>/` に残し、レポートの最後に「1ターンの時間」の表(1ターン目・2ターン目以降の最大 ms、締め切りを過ぎた最大 µs、遅いターン)を足す |
+| CodinGame のテストゲーム | `python tests/cg_test.py v8 --time-log --opponent <名前>` | 送るソースだけをメモリの上で変える(v8 以降は先頭に `#define FC_TIME_LOG 1`、v5〜v7 は `static int TIME_LOG = 0;` を 1 に)。ファイルは書かない。試合の後に 1ターン目・2ターン目以降の最大 ms と、締め切りを過ぎた最大 µs を出す。ログの名前は `<bot>_tl` |
+| 実際のログの盤面 | `python tests/timing.py v8 --cg-build` | 下の「応答時間」 |
+
+- `TIME_LOG` の行: `turn N ms M units U evals E plan_us P refine_us R plans K`。v8 からは `over_us`(持ち時間 SEARCH_MS の締め切りから、出力を書くまでの µs。負なら前)と `hard_cuts`(ターンの絶対の締め切り HARD_MS で止めた回数)も出る
+- 時間を調べる道具の共通部分は `simlib.py` の `cg_build`・`time_log`・`with_time_log_source`・`parse_time_log`
+
+## 応答時間(`timing.py`)
+
+```
+python tests/timing.py v7 --glob "battle_v7_917588851.log" --glob "battle_v7_917591058.log" --cg-build   # 時間切れした試合
+python tests/timing.py current --cg-build --limit 80 --jobs 2      # v7 のランキング戦のうち大きい 80 本
+python tests/timing.py current --cg-build --args "SEARCH_MS=40 HARD_MS=1000"
+```
+
+- `log_replay --shadow` で、ログの各ターンに、自分の側(ログの「me」)と同じ入力を bot にも渡す(bot の手は盤面に反映しない)。外から測った ms(sim が入力を書いてから出力の行を読むまで)と、bot の `TIME_LOG` の行(`log_replay --shadow-stderr`)を 1ターン1行に並べる
+- `--cg-build`: CodinGame と同じく最適化のフラグなしでビルドする(`simlib.CG_FLAGS`。bot の `#pragma GCC optimize` だけが効く)。手元の CPU は CodinGame より速いので計算の量は合わないが、締め切りの後にどれだけ延びるかを見るのに使う
+- 手元で他の作業(別のエージェントの評価など)が CPU を使っていると、外から測った ms が数 ms〜十数 ms 延びる。比べる時は同じ時間帯に続けて回す。`--jobs` は小さめ(2)に
 
 ## CodinGame のテストゲーム(`cg_test.py`)
 
@@ -89,7 +115,8 @@ python tests/log_stats.py --glob "battle_v4_*.log" --agent 6849502 --player me -
 | `evaluate.py` | 標準評価 |
 | `round_robin.py` | 総当たり |
 | `cg_test.py` | CodinGame のテストゲーム |
-| `log_replay.cpp` | ログを再生して 1ターン1行の CSV を出す(`log_stats.py` が使う)。`--dump FILE` で各ターン開始時の盤面を JSON 行で出す(`board_study.py` が使う) |
+| `log_replay.cpp` | ログを再生して 1ターン1行の CSV を出す(`log_stats.py` が使う)。`--dump FILE` で各ターン開始時の盤面を JSON 行で出す(`board_study.py` が使う)。`--shadow-stderr FILE` で shadow の bot の標準エラーを出す(`timing.py` が使う) |
+| `timing.py` | 実際のログの盤面での応答時間 |
 | `board_study.py` | 盤面の特徴と勝ち負けの関係 |
 | `sweep.py` | 重みの比べ方(設定を順番に回して 1つの表に) |
 | `log_stats.py` | ログ分析 |
