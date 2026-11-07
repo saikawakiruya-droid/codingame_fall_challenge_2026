@@ -1312,9 +1312,7 @@ struct Game {
         // like holding all the neighbors of a corner); keep the change if the score goes up
         if (units.empty()) return;
         mt19937 rng(12345 + turn);
-        int iter = 0;
         while (true) {
-            (void)iter++;
             if (chrono::steady_clock::now() >= deadline) break;  // (v8) every try (v7: every 16th)
             int k = 2 + (int)(rng() % 2);
             vector<pair<int, int>> undo;
@@ -1545,9 +1543,9 @@ int main(int argc, char **argv) {
         vector<string> cmds = g.step8Commands();
         string out;
         for (size_t i = 0; i < cmds.size(); i++) out += (i ? ";" : "") + cmds[i];
+        auto end = chrono::steady_clock::now();  // (v8) TIME_LOG: the time the output is written
         cout << (out.empty() ? "WAIT" : out) << endl;
         if (TIME_LOG) {
-            auto end = chrono::steady_clock::now();
             auto plan = chrono::duration_cast<chrono::milliseconds>(end - start).count();
             // (v8) over_us: how far past the deadline the output was written (negative: before it)
             long long over = chrono::duration_cast<chrono::microseconds>(end - start).count() - budget;

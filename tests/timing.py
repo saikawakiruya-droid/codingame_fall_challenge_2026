@@ -22,6 +22,7 @@ bot が測った ms、ユニット、評価の回数)。表: ターンの数、�
 """
 
 import argparse
+import re
 import csv
 import datetime
 import fnmatch
@@ -113,20 +114,23 @@ def main():
         fname = os.path.basename(r["file"])
         t = int(r["turn"])
         o = own.get((fname, t), (None, None, None, ""))
-        turns.append({"file": fname, "turn": t, "ms": float(r["shadow_ms"]), "own_ms": o[0], "units": r["units"],
+        m = re.search(r"over_us (-?\d+)", o[3])  # v8 以降: 締め切りからどれだけ過ぎて出力したか
+        turns.append({"file": fname, "turn": t, "ms": float(r["shadow_ms"]), "own_ms": o[0],
+                      "over_us": int(m.group(1)) if m else None, "units": r["units"],
                       "opp_units": r["opp_units"], "evals": o[2], "line": o[3]})
     if not turns:
         sys.exit("測れたターンが無い")
     later = sorted(x["ms"] for x in turns if x["turn"] > 1)
     first = [x["ms"] for x in turns if x["turn"] == 1]
     own_later = [x["own_ms"] for x in turns if x["turn"] > 1 and x["own_ms"] is not None]
+    over = [x["over_us"] for x in turns if x["over_us"] is not None]
 
     def pct(v, p):
         return v[min(len(v) - 1, int(len(v) * p))] if v else 0
 
     csv_path = os.path.join(out_dir, f"{label}_{stamp}.csv")
     with open(csv_path, "w", encoding="utf-8", newline="") as f:
-        w = csv.DictWriter(f, ["file", "turn", "ms", "own_ms", "units", "opp_units", "evals", "line"])
+        w = csv.DictWriter(f, ["file", "turn", "ms", "own_ms", "over_us", "units", "opp_units", "evals", "line"])
         w.writeheader()
         w.writerows(turns)
     md = [f"# 応答時間: {label}", "",
@@ -141,6 +145,9 @@ def main():
           f"| 45ms を超えたターン / 50ms を超えたターン | {sum(x > 45 for x in later)} / {sum(x > 50 for x in later)} |",
           f"| 1 ターン目の最大 ms(制限 1000) | {max(first):.1f} |" if first else "| 1 ターン目 | - |",
           f"| bot が測った ms の最大(2 ターン目以降) | {max(own_later) if own_later else '-'} |",
+          f"| 締め切りを過ぎた時間の最大(over_us、v8 以降) | {max(over) if over else '-'} µs |",
+          f"| 外から測った ms - bot が測った ms の最大(bot の外の遅れ) | "
+          f"{max((x['ms'] - x['own_ms'] for x in turns if x['turn'] > 1 and x['own_ms'] is not None), default=0):.1f} |",
           "", f"## 遅いターン(2 ターン目以降の上位 {args.top}。外から測った ms)", "",
           "| ログ | ターン | ms | bot が測った ms | ユニット 自分 / 相手 | 評価の回数 |", "|---|---|---|---|---|---|"]
     for x in sorted((x for x in turns if x["turn"] > 1), key=lambda x: -x["ms"])[:args.top]:

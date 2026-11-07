@@ -20,10 +20,14 @@
     <bot>_L<リーグ>_s<seed>n<数>_<日時>.csv   1試合1行(相手、seed、座席、スコア、終わり方、ターン、応答時間)
     history.csv                                 全実行の相手ごとの1行(同じ条件の過去の結果と比べる元)
 --save-logs で全試合のログを logs/eval/<実行名>/<相手>/ に残す。
+--time-log で、評価する bot に引数 TIME_LOG=1 を渡し(bot.cpp は書き換えない)、ログと標準エラーを残して、
+1ターンの時間(bot が測った ms・締め切りを過ぎた時間 over_us)をレポートの最後にまとめる。
 """
 
 import argparse
 import csv
+import glob
+import re
 import datetime
 import os
 import sys
@@ -105,13 +109,19 @@ def main():
     ap.add_argument("--save-logs", action="store_true")
     ap.add_argument("--stderr", action="store_true", help="--save-logs のログに bot の標準エラーも入れる")
     ap.add_argument("--out", default="", help="結果の置き場所(既定: メインの作業フォルダの reports/eval)")
+    ap.add_argument("--time-log", action="store_true",
+                    help="評価する bot に TIME_LOG=1 を渡し(ファイルは変えない)、1ターンの時間をレポートにまとめる")
     args = ap.parse_args()
+    if args.time_log:
+        args.save_logs = args.stderr = True
 
     simlib.check_wsl()
     me = simlib.resolve_bot(args.bot, args.name)
     opps = opponents(args, me)
     if not opps:
         sys.exit("相手がいない")
+    if args.time_log:
+        me = simlib.time_log(me)
     if args.cg_compute:
         me = simlib.cg_compute(me)
         opps = [simlib.cg_compute(o) for o in opps]
@@ -189,6 +199,21 @@ def main():
                       f"{float(h['avg_diff']):.1f} | {float(h['avg_turns']):.1f} |")
     else:
         md.append("(まだ無い)")
+    if args.time_log:
+        md += ["", "## 1ターンの時間(TIME_LOG。bot が測った値)", "",
+               "| 相手 | ターン数 | 1ターン目の最大 ms | 2ターン目以降の最大 ms | 締め切りを過ぎた最大 µs(v8 以降) | 遅いターン |",
+               "|---|---|---|---|---|---|"]
+        for o, _ in results:
+            tl = []
+            for p in glob.glob(os.path.join(work, o.name, "*.log")):
+                with open(p, encoding="utf-8", errors="replace") as f:
+                    tl += [(os.path.basename(p),) + x for x in simlib.parse_time_log(f.read())]
+            later = [x for x in tl if x[1] > 1]
+            first = [x[2] for x in tl if x[1] == 1]
+            over = [int(m.group(1)) for x in later for m in [re.search(r"over_us (-?\d+)", x[5])] if m]
+            w = max(later, key=lambda x: x[2]) if later else None
+            md.append(f"| {o.name} | {len(tl)} | {max(first) if first else '-'} | {w[2] if w else '-'} | "
+                      f"{max(over) if over else '-'} | {f'{w[0]} ターン {w[1]}' if w else '-'} |")
     md_path = os.path.join(out, run + ".md")
     with open(md_path, "w", encoding="utf-8") as f:
         f.write("\n".join(md) + "\n")
