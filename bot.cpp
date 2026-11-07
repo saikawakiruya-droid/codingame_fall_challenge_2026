@@ -1,4 +1,4 @@
-// Fall Challenge 2026 bot v7 (submitted language: C++).
+// Fall Challenge 2026 bot v8 (submitted language: C++).
 // bot.py is the same logic in Python, kept as the readable reference:
 // every function and numbered step below matches the same one in bot.py.
 //
@@ -19,6 +19,12 @@
 // outnumber (W_TRISK), and the free stack size next to an enemy triangle that can ATTACK (ATKR_FREE). The new
 // weights are in tenths of a point: a threat costs about (how often it really happens) x (what it costs).
 // Adopted (local sweeps, tests/sweep.py): W_SUR 10 (1 point) in place of v5's W_RISK (now 0), W_ATKR 3 -> 1
+// (v8) v7 with the same play and safer time: v7 timed out in 2 of 293 Gold ranked games (turns 9 and 12).
+// The search checked the clock only every 8 units / 16 tries and the step 2-6 work and SPAWN corners not at all,
+// so a slow turn (busy machine) could run past its deadline. Now the clock is checked after every evaluation,
+// no prediction gets a deadline past the turn's, the clock starts when the turn's first input line arrives,
+// and the budget is SEARCH_MS 35 (was 40) of the 50ms limit. TIME_LOG (FC_TIME_LOG) also prints how far past
+// the deadline the turn ended (over_us).
 // (v5) CodinGame compiles C++ without optimization flags: this pragma makes the bot about 2.2x faster there
 // (measured with TIME_LOG in a test game: 800 -> 1,800 evaluations in a 30ms turn)
 #pragma GCC optimize("O3")
@@ -54,7 +60,7 @@ static int W_NEAR = 1;    // a triangle we could take next turn (each corner our
 static int NEAR_MISSING = 2;  // W_NEAR counts triangles with at most this many corners not ours yet
 static int CAP_THREAT = 1;  // 1: units sent to a corner also match the enemy units next to it
 static int W_DIST = 1;    // one step between a unit and its planned target
-static int SEARCH_MS = 40;
+static int SEARCH_MS = 35;  // (v8) 40 -> 35: more room under the 50ms limit
 static int TIME_SCALE = 100;  // local tests: percent of every time budget (12 = about the compute of CodinGame)
 // (B-9) prediction depth: depth 0 assumes the enemy stays; depth d predicts the enemy as a player of
 // every depth k < d (the enemy of depth k predicts us with depth k - 1, and so on), and scores the end
@@ -67,7 +73,12 @@ static int PRED_DEPTH = 2;
 static int DEPTH_AUTO = 1;
 static int DEPTH3_EVALS = 10000;
 static int WP0 = 30, WP1 = 30, WP2 = 30;
-static int TIME_LOG = 0;   // local tests: print the time of each turn to stderr
+// (v8) time log without editing the file: `#define FC_TIME_LOG 1` before this (tests/cg_test.py --time-log),
+// or the argument TIME_LOG=1 (tests/evaluate.py --time-log, tests/timing.py)
+#ifndef FC_TIME_LOG
+#define FC_TIME_LOG 0
+#endif
+static int TIME_LOG = FC_TIME_LOG;   // local tests: print the time of each turn to stderr
 static int PRED_SHARE = 30; // percent of the time budget used to predict the enemy
 static int W_UNSAFE = 0;    // (G-24) a unit on a house with no neighbor that stays ours whatever the enemy does
 static int UNSAFE_SPAWN = 1; // G-24: the worst case counts the SPAWNs of enemy triangles too
@@ -93,10 +104,13 @@ struct Input {
     vector<int> mu, ou;
     vector<vector<int>> adj;
     vector<Tri> tris;
+    chrono::steady_clock::time_point arrived;  // (v8) when the turn's first input line was read
 
     bool read(int n_) {
         n = n_;
-        if (!(cin >> myScore >> opScore)) return false;
+        if (!(cin >> myScore)) return false;
+        arrived = chrono::steady_clock::now();  // (v8) the turn's clock starts here, before the rest is read
+        if (!(cin >> opScore)) return false;
         mu.assign(n, 0);
         ou.assign(n, 0);
         for (int i = 0; i < n; i++) {
@@ -1300,7 +1314,8 @@ struct Game {
         mt19937 rng(12345 + turn);
         int iter = 0;
         while (true) {
-            if ((iter++ & 15) == 0 && chrono::steady_clock::now() >= deadline) break;
+            (void)iter++;
+            if (chrono::steady_clock::now() >= deadline) break;  // (v8) every try (v7: every 16th)
             int k = 2 + (int)(rng() % 2);
             vector<pair<int, int>> undo;
             for (int j = 0; j < k; j++) {
@@ -1338,8 +1353,14 @@ struct Game {
                 long long best = cur;
                 vector<int> opts{u.from};
                 for (int v : adj[u.from]) opts.push_back(v);
+                bool late = false;
                 for (int v : opts) {
                     if (v == keep) continue;
+                    // (v8) the clock after every evaluation (v7: every 8th unit)
+                    if (chrono::steady_clock::now() >= deadline) {
+                        late = true;
+                        break;
+                    }
                     u.at = v;
                     long long s = evaluate();
                     if (s > best) {
@@ -1355,13 +1376,18 @@ struct Game {
                 } else {
                     tried.push_back(key);
                 }
-                if ((k & 7) == 7 && chrono::steady_clock::now() >= deadline) break;
+                if (late) break;
             }
             for (size_t k = 0; k < spawns.size(); k++) {
                 int keep = spawnAt[k], bestAt = keep;
                 long long best = cur;
+                bool late = false;
                 for (int c = 0; c < 3; c++) {
                     if (c == keep) continue;
+                    if (chrono::steady_clock::now() >= deadline) {  // (v8) the SPAWN corners too (v7: none)
+                        late = true;
+                        break;
+                    }
                     spawnAt[k] = c;
                     long long s = evaluate();
                     if (s > best) {
@@ -1375,6 +1401,7 @@ struct Game {
                     improved = true;
                     tried.clear();
                 }
+                if (late) break;
             }
         }
         return cur;
@@ -1449,7 +1476,8 @@ static Game planSide(const Input &in, int turn, bool swap, int depth, chrono::st
     if (!ks.empty()) {
         long long share = total * PRED_SHARE / 100 / (long long)ks.size();
         for (int k : ks) {
-            auto d = chrono::steady_clock::now() + chrono::microseconds(share);
+            // (v8) a prediction never gets a deadline past this side's own
+            auto d = min(deadline, chrono::steady_clock::now() + chrono::microseconds(share));
             Game e = planSide(in, turn, !swap, k, d);
             ends.push_back({predWeight(k), e.endPositions()});
         }
@@ -1504,7 +1532,7 @@ int main(int argc, char **argv) {
         turn++;
         Input in;
         if (!in.read(n)) return 0;
-        auto start = chrono::steady_clock::now();
+        auto start = in.arrived;  // (v8) v7 started the clock after reading the whole input
         long long budget = (long long)(turn == 1 ? 400 : SEARCH_MS) * 10 * TIME_SCALE;  // microseconds
         // 0-7. predict the enemy (step 0, inside planSide), then plan our turn
         Game g = planSide(in, turn, false, depth, start + chrono::microseconds(budget));
@@ -1519,8 +1547,11 @@ int main(int argc, char **argv) {
         for (size_t i = 0; i < cmds.size(); i++) out += (i ? ";" : "") + cmds[i];
         cout << (out.empty() ? "WAIT" : out) << endl;
         if (TIME_LOG) {
-            auto plan = chrono::duration_cast<chrono::milliseconds>(chrono::steady_clock::now() - start).count();
-            cerr << "turn " << turn << " ms " << plan << " units " << g.units.size() << " evals " << g.evalCount << " plan_us " << T_PLAN << " refine_us " << T_REFINE << " plans " << N_PLAN << endl;
+            auto end = chrono::steady_clock::now();
+            auto plan = chrono::duration_cast<chrono::milliseconds>(end - start).count();
+            // (v8) over_us: how far past the deadline the output was written (negative: before it)
+            long long over = chrono::duration_cast<chrono::microseconds>(end - start).count() - budget;
+            cerr << "turn " << turn << " ms " << plan << " units " << g.units.size() << " evals " << g.evalCount << " plan_us " << T_PLAN << " refine_us " << T_REFINE << " plans " << N_PLAN << " over_us " << over << endl;
             T_PLAN = T_REFINE = N_PLAN = 0;
         }
     }
