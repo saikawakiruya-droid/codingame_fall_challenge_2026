@@ -92,6 +92,11 @@ W_SUR = 10          # 相手がこのターンに実際に囲める家にいる�
 SUR_SPAWN = 1       # W_SUR・W_TRISK で、相手の三角形からの SPAWN も数える(三角形1つにつき角のどれか1つに1体)
 W_TRISK = 0         # 持っている三角形で、3つの角すべてを相手がこのターンに上回れるもの1つ(op_reach。5・20 を試して良くならず 0)
 ATKR_FREE = 2       # W_ATKR で数えるのは、相手が ATTACK できる家で、この数を超える1体ごと
+# (v9、C-10)ATTACK できる形: ターンの終わりに 3つの角すべてに自分のユニットがいる、持っている(このターンに使っていない)
+# 三角形は、次のターンに ATTACK できる。その三角形の角の隣で、相手のユニットが ARMED_MIN 体以上いる家ごとに、
+# (相手のユニット − 3)× W_ARMED 点(3 は ATTACK で使う自分のユニット)。ARMED_MIN = 0 なら、そういう三角形 1つにつき W_ARMED 点
+W_ARMED = 0
+ARMED_MIN = 4
 
 
 class Tri:
@@ -799,6 +804,8 @@ class Game:
                 houses += 1
         # 三角形
         held = ready = theirs = near_tri = tri_risk = 0
+        armed = 0
+        armed_hit = [False] * n  # (v9)ATTACK できる形の自分の三角形が、次のターンに ATTACK できる家
         for i, t in enumerate(self.tris):
             owner = -1 if self.used_tri[i] else t.owner
             me_can = False if self.used_tri[i] else t.me_can == 1
@@ -818,6 +825,14 @@ class Game:
                 # (v7)3つの角すべてを、相手がこのターンに上回れる
                 if with_risk and W_TRISK > 0 and all(self.op_reach[c] > my2[c] for c in t.c):
                     tri_risk += 1
+                # (v9)3つの角すべてに自分のユニット(次のターンに ATTACK できる)
+                if W_ARMED > 0 and not self.used_tri[i] and all(my2[c] > 0 for c in t.c):
+                    if ARMED_MIN == 0:
+                        armed += 1
+                    else:
+                        for c in t.c:
+                            for v in self.adj[c]:
+                                armed_hit[v] = True
             elif o == 1:
                 theirs += 1
             elif not me_can and empty_me:
@@ -861,6 +876,11 @@ class Game:
                 if my2[h] > 0 and self.surroundable(h, my):
                     sur += my2[h]
         tenth = -W_SUR * sur - W_TRISK * tri_risk
+        # (v9)ATTACK できる形の自分の三角形が、次のターンに倒せる相手のユニット(使う 3 体を引いた分)
+        if W_ARMED > 0 and ARMED_MIN > 0:
+            for h in range(n):
+                if armed_hit[h] and op2[h] >= ARMED_MIN:
+                    armed += op2[h] - 3
         # 次のターンの ATTACK: 相手の三角形の隣の固まりは、まとめて消される(ATKR_FREE 体を超える分)
         exposed = 0
         if with_risk and W_ATKR > 0:
@@ -872,7 +892,8 @@ class Game:
                 if atk[h] and my2[h] > ATKR_FREE:
                     exposed += my2[h] - ATKR_FREE
         score += (W_TRI * (held - theirs) + W_READY * ready + W_HOUSE * houses + W_KILL * killed
-                  - W_LOSS * lost - W_RISK * risky - W_ATKR * exposed + W_NEAR * near_tri - W_UNSAFE * unsafe)
+                  - W_LOSS * lost - W_RISK * risky - W_ATKR * exposed + W_NEAR * near_tri - W_UNSAFE * unsafe
+                  + W_ARMED * armed)
         return score, tenth
 
     def end_positions(self):
