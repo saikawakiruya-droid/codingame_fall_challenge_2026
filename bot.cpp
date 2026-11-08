@@ -1,4 +1,4 @@
-// Fall Challenge 2026 bot v8 (submitted language: C++).
+// Fall Challenge 2026 bot v10 (submitted language: C++).
 // bot.py is the same logic in Python, kept as the readable reference:
 // every function and numbered step below matches the same one in bot.py.
 //
@@ -26,6 +26,13 @@
 // limit HARD_MS (42ms from the first input line) checked after every evaluation; the clock starts when the turn's
 // first input line arrives (v7: after the whole input), no prediction gets a deadline past the turn's, and the
 // budget is SEARCH_MS 38 (was 40). TIME_LOG (FC_TIME_LOG) also prints over_us and hard_cuts.
+// (v10) v8 with W_SUR priced by how often Gold players really surround such a house. In v7/v8's Gold ranked games
+// (tests/surround_study.py), 88% of the units we lost to surrounding were not in the predictions (the level-k enemy
+// plans with our own logic and does not go for surrounds), but every one of them was flagged by W_SUR (Hall's
+// condition), which costs only 1 point per unit (about a 2% chance of losing it, with the predictions' weights).
+// Of the houses W_SUR flags, Gold players really surround 8% (2% when the enemy needs all it has and 3+ neighbors
+// still have to be taken, up to 29% when it has units to spare and no neighbor is missing). SUR_MODE 1 counts each
+// such unit as a loss with that chance (SUR_P, from those games): W_LOSS x (the weights of all the boards) x chance
 // (v5) CodinGame compiles C++ without optimization flags: this pragma makes the bot about 2.2x faster there
 // (measured with TIME_LOG in a test game: 800 -> 1,800 evaluations in a 30ms turn)
 #pragma GCC optimize("O3")
@@ -88,6 +95,19 @@ static int ATKR_PRED = 1;    // (B-6) also count W_ATKR on the predicted boards:
 // (v7) board terms of v6, scored on the board where the enemy stays. W_SUR and W_TRISK are in TENTHS of a point
 static int W_SUR = 10;     // one of our units on a house the enemy can really surround this turn (surroundable)
 static int SUR_SPAWN = 1;  // the enemy SPAWNs count in W_SUR / W_TRISK (one unit per enemy triangle, on one corner)
+// (v10) SUR_MODE 0: v7's W_SUR (W_SUR tenths per unit). 1: a unit on a house the enemy can surround is lost with the
+// chance SUR_P (per mille) x SUR_SCALE / 100, by the slack of Hall's condition without the enemy SPAWNs (the fewest
+// enemy units to spare over all sets of neighbors; below 0: it needs SPAWNs) and the neighbors the enemy does not
+// outnumber yet. W_SUR > 0 is still needed (W_SUR=0 turns both off)
+static int SUR_MODE = 1;
+static int SUR_SCALE = 100;
+static const int SUR_P[4][4] = {
+    // missing neighbors: 0, 1, 2, 3+         (Gold ranked games of v7 and v8: 50,011 houses, 4,114 surrounded)
+    {10, 10, 10, 10},    // slack < 0 (needs SPAWNs): 0.8%
+    {190, 70, 50, 20},   // slack 0
+    {230, 120, 90, 40},  // slack 1-2
+    {290, 190, 120, 70}, // slack 3+
+};
 static int W_TRISK = 0;    // a triangle we hold whose 3 corners the enemy can all outnumber this turn (opReach;
                           // tested 5 and 20, not better: 0)
 static int ATKR_FREE = 2;  // W_ATKR counts the units above this many on a house an enemy triangle can ATTACK
@@ -928,6 +948,43 @@ struct Game {
         }
         return true;
     }
+    // (v10) the chance (per mille, SUR_P) that the enemy really surrounds our units on house h this turn: 0 when it
+    // cannot (the same Hall's condition as surroundable), else by the slack without SPAWNs and the missing neighbors
+    int surChance(int h, const int *my) {
+        int k = adj[h].size();
+        if (k == 0 || k > 12) return 0;
+        int need[12], sp[12], missing = 0;
+        uint64_t src[12];
+        for (int i = 0; i < k; i++) {
+            int v = adj[h][i];
+            need[i] = my[v] + 1;
+            sp[i] = spawnOp[v];
+            src[i] = srcM[v];
+            if (opReach[v] < need[i]) return 0;
+            if (!(op0[v] > my[v])) missing++;
+        }
+        static uint64_t uni[1 << 12];
+        static int nd[1 << 12], spw[1 << 12];
+        uni[0] = 0;
+        nd[0] = spw[0] = 0;
+        int slack = INF;
+        for (int m = 1; m < (1 << k); m++) {
+            int i = __builtin_ctz(m), r = m & (m - 1);
+            uni[m] = uni[r] | src[i];
+            nd[m] = nd[r] + need[i];
+            spw[m] = spw[r] + sp[i];
+            int have = sumOp(uni[m]);
+            if (have + spw[m] < nd[m]) return 0;
+            slack = min(slack, have - nd[m]);
+        }
+        int a = slack < 0 ? 0 : slack == 0 ? 1 : slack <= 2 ? 2 : 3;
+        return SUR_P[a][min(missing, 3)];
+    }
+    // (v10) the cost (tenths, the scale of the summed boards) of surChance units: each lost with that chance, on the
+    // board where the enemy stays and on every predicted board (W_LOSS x the sum of the weights)
+    long long surCost(long long perMille) {
+        return perMille * W_LOSS * wsumPreds * SUR_SCALE / 100000;
+    }
     int sumOp(uint64_t m) {
         int s = 0;
         for (; m; m &= m - 1) s += opOfBit[__builtin_ctzll(m)];
@@ -1143,11 +1200,17 @@ struct Game {
                     }
                 if (!ok) unsafe += my[h];
             }
-        // (v7) units the enemy can really surround this turn
+        // (v7) units the enemy can really surround this turn ((v10) SUR_MODE 1: each with its chance surChance)
         int sur = 0;
+        long long surPm = 0;
         if (withRisk && W_SUR > 0)
             for (int h = 0; h < n; h++)
-                if (my2[h] > 0 && surroundable(h, my)) sur += my2[h];
+                if (my2[h] > 0) {
+                    if (SUR_MODE == 0) {
+                        if (surroundable(h, my)) sur += my2[h];
+                    } else
+                        surPm += (long long)my2[h] * surChance(h, my);
+                }
         // ATTACK next turn: a stack next to an enemy triangle that can attack loses everything
         int exposed = 0;
         if (W_ATKR > 0 && (withRisk || atkMask))
@@ -1157,7 +1220,7 @@ struct Game {
             }
         long long riskTerms = -(long long)W_RISK * risky - (long long)W_ATKR * exposed - (long long)W_UNSAFE * unsafe;
         if (riskOut) *riskOut = riskTerms;
-        if (tenthOut) *tenthOut = -(long long)W_SUR * sur - (long long)W_TRISK * triRisk;
+        if (tenthOut) *tenthOut = -(long long)W_SUR * sur - (long long)W_TRISK * triRisk - surCost(surPm);
         return (long long)W_TRI * (held - theirs) + (long long)W_READY * ready + (long long)W_HOUSE * houses +
                (long long)W_KILL * killed - (long long)W_LOSS * lost + (long long)W_NEAR * nearTri + riskTerms;
     }
@@ -1302,12 +1365,18 @@ struct Game {
                     }
                 if (!ok) unsafe += my[h];
             }
-        // (v7) units the enemy can really surround this turn
+        // (v7) units the enemy can really surround this turn ((v10) SUR_MODE 1: each with its chance surChance)
         int sur = 0;
+        long long surPm = 0;
         if (withRisk && W_SUR > 0)
             for (int h = 0; h < n; h++)
-                if (my2[h] > 0 && surroundable(h, my.data())) sur += my2[h];
-        if (tenthOut) *tenthOut = -(long long)W_SUR * sur - (long long)W_TRISK * triRisk;
+                if (my2[h] > 0) {
+                    if (SUR_MODE == 0) {
+                        if (surroundable(h, my.data())) sur += my2[h];
+                    } else
+                        surPm += (long long)my2[h] * surChance(h, my.data());
+                }
+        if (tenthOut) *tenthOut = -(long long)W_SUR * sur - (long long)W_TRISK * triRisk - surCost(surPm);
         // ATTACK next turn: a stack next to an enemy triangle that can attack loses everything
         int exposed = 0;
         if (withRisk && W_ATKR > 0)
@@ -1529,7 +1598,8 @@ int main(int argc, char **argv) {
                                 {"PRED_SHARE", &PRED_SHARE}, {"TIME_LOG", &TIME_LOG}, {"NEAR_MISSING", &NEAR_MISSING},
                                 {"W_UNSAFE", &W_UNSAFE}, {"UNSAFE_SPAWN", &UNSAFE_SPAWN},
                                 {"PRED_DEPTH", &PRED_DEPTH}, {"DEPTH_AUTO", &DEPTH_AUTO}, {"DEPTH3_EVALS", &DEPTH3_EVALS}, {"SAFE_DIST", &SAFE_DIST}, {"CHECK_EVAL", &CHECK_EVAL}, {"ATKR_PRED", &ATKR_PRED}, {"FAST_EVAL", &FAST_EVAL}, {"WP0", &WP0}, {"WP1", &WP1}, {"WP2", &WP2},
-                                {"HARD_MS", &HARD_MS}, {"ATK_THREAT", &ATK_THREAT}, {"ATK_DISARM", &ATK_DISARM}, {"W_SUR", &W_SUR}, {"SUR_SPAWN", &SUR_SPAWN}, {"W_TRISK", &W_TRISK}, {"ATKR_FREE", &ATKR_FREE}};
+                                {"HARD_MS", &HARD_MS}, {"ATK_THREAT", &ATK_THREAT}, {"ATK_DISARM", &ATK_DISARM}, {"W_SUR", &W_SUR}, {"SUR_SPAWN", &SUR_SPAWN}, {"W_TRISK", &W_TRISK}, {"ATKR_FREE", &ATKR_FREE},
+                                {"SUR_MODE", &SUR_MODE}, {"SUR_SCALE", &SUR_SCALE}};
     for (int i = 1; i < argc; i++) {
         string a = argv[i];
         size_t eq = a.find('=');

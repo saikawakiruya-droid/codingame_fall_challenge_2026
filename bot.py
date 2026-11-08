@@ -1,4 +1,11 @@
-"""Fall Challenge 2026 bot v8(読む用の Python 版)。
+"""Fall Challenge 2026 bot v10(読む用の Python 版)。
+
+v10: v8 と同じ手順で、W_SUR(相手がこのターンに実際に囲める家にいるユニット)の重みを「Gold のプレイヤーが実際に囲む割合」で
+  付け直した。v7・v8 の Gold のランキング戦(tests/surround_study.py)で、囲まれて失ったユニットの 88% は予測の外
+  (予測の相手は自分と同じ考え方で動くので、わざと囲みに来ない)だったが、どれも W_SUR(ホールの条件)は数えていた。
+  ただし W_SUR は 1 体 1 点だけ(予測の重みを合わせると、失う見込み約 2% 分)。W_SUR が数えた家のうち、Gold のプレイヤーが
+  実際に囲んだのは 8%(相手に余りがなく、まだ上回っていない隣が 3 つ以上なら 2%、余りがあって全部の隣を上回っていれば 29%)。
+  SUR_MODE 1 では、その家のユニットをその割合(SUR_P)で失うものとして数える: W_LOSS ×(全部の盤面の重みの合計)× 割合
 
 v8: v7 と同じ手で、時間を安全にした(v7 は Gold のランキング戦 293 試合のうち 2 試合で時間切れ。ターン 9 と 12)。
   v7 は手順 7 の探索で、時計を 8 体ごと・16 回ごとにしか見ず、SPAWN の角の探索・手順 1〜6 では見ていなかったので、
@@ -106,6 +113,18 @@ W_SUR = 10          # 相手がこのターンに実際に囲める家にいる�
 SUR_SPAWN = 1       # W_SUR・W_TRISK で、相手の三角形からの SPAWN も数える(三角形1つにつき角のどれか1つに1体)
 W_TRISK = 0         # 持っている三角形で、3つの角すべてを相手がこのターンに上回れるもの1つ(op_reach。5・20 を試して良くならず 0)
 ATKR_FREE = 2       # W_ATKR で数えるのは、相手が ATTACK できる家で、この数を超える1体ごと
+# (v10)SUR_MODE 0: v7 の W_SUR(1体 W_SUR の 0.1 点)。1: 相手が囲める家のユニットを、割合 SUR_P(‰)× SUR_SCALE / 100 で
+# 失うものとして数える。割合は、ホールの条件の余り(相手の SPAWN 無しで、隣のどの組でも余る相手のユニットの最小。
+# 負なら SPAWN が要る)と、相手がまだ上回っていない隣の数で決める。W_SUR > 0 は必要(W_SUR = 0 なら両方とも数えない)
+SUR_MODE = 1
+SUR_SCALE = 100
+SUR_P = [
+    # まだ上回っていない隣: 0、1、2、3 以上        (v7・v8 の Gold のランキング戦: 50,011 軒、囲まれた 4,114 軒)
+    [10, 10, 10, 10],    # 余り < 0(SPAWN が要る): 0.8%
+    [190, 70, 50, 20],   # 余り 0
+    [230, 120, 90, 40],  # 余り 1〜2
+    [290, 190, 120, 70],  # 余り 3 以上
+]
 
 
 class Tri:
@@ -749,6 +768,8 @@ class Game:
             my[self.tris[i].c[self.spawn_at[k]]] += 1
         op = [0 if self.attacked[h] else self.ou[h] for h in range(n)]
         self.eval_count += 1
+        # (v10)全部の盤面の重みの合計(W_SUR の SUR_MODE 1 で、失う見込みを全部の盤面の分として数える)
+        self.wsum_preds = 10 + sum(w for w, _ in self.preds)
         # (v7)0.1 点単位の盤面の項(tenth)は、相手が動かない盤面(重み 10)だけで数えるので、s * 10 の横にそのまま足す
         s, tenth = self.eval_with(my, op, True)
         if not self.preds:
@@ -783,6 +804,36 @@ class Game:
             if have < sum(need[i] for i in idx):
                 return False
         return True
+
+    def sur_chance(self, h, my):
+        """(v10)相手がこのターンに家 h の自分のユニットを実際に囲む割合(‰、SUR_P)。囲めないなら 0(surroundable と
+        同じホールの条件)。囲めるなら、SPAWN 無しの余りと、まだ上回っていない隣の数で決める"""
+        nb = self.adj[h]
+        if not nb or len(nb) > 12:
+            return 0
+        need = [my[v] + 1 for v in nb]
+        if any(self.op_reach[v] < need[i] for i, v in enumerate(nb)):
+            return 0
+        missing = sum(1 for v in nb if not self.op0[v] > my[v])
+        k = len(nb)
+        slack = INF
+        for m in range(1, 1 << k):
+            idx = [i for i in range(k) if m >> i & 1]
+            srcs = set()
+            for i in idx:
+                srcs |= self.src[nb[i]]
+            have = sum(self.op0[w] for w in srcs)
+            nd = sum(need[i] for i in idx)
+            if have + sum(self.spawn_op[nb[i]] for i in idx) < nd:
+                return 0
+            slack = min(slack, have - nd)
+        a = 0 if slack < 0 else 1 if slack == 0 else 2 if slack <= 2 else 3
+        return SUR_P[a][min(missing, 3)]
+
+    def sur_cost(self, per_mille):
+        """(v10)sur_chance のユニットの損(0.1 点単位、重みを合計した盤面の物差し): 相手が動かない盤面と予測した盤面の
+        すべてで、その割合で失う(W_LOSS × 重みの合計)"""
+        return per_mille * W_LOSS * self.wsum_preds * SUR_SCALE // 100000
 
     def eval_with(self, my, op, with_risk, atk=None):
         """自分のユニットが my、相手のユニットが op の位置でターンを終えた時の (点数, 0.1 点単位の項)。
@@ -879,13 +930,18 @@ class Game:
                     continue
                 if not any(my[v] >= self.worst[v] for v in self.adj[h]):
                     unsafe += my[h]
-        # (v7)相手がこのターンに実際に囲めるユニット
+        # (v7)相手がこのターンに実際に囲めるユニット((v10)SUR_MODE 1: それぞれ割合 sur_chance で)
         sur = 0
+        sur_pm = 0
         if with_risk and W_SUR > 0:
             for h in range(n):
-                if my2[h] > 0 and self.surroundable(h, my):
-                    sur += my2[h]
-        tenth = -W_SUR * sur - W_TRISK * tri_risk
+                if my2[h] > 0:
+                    if SUR_MODE == 0:
+                        if self.surroundable(h, my):
+                            sur += my2[h]
+                    else:
+                        sur_pm += my2[h] * self.sur_chance(h, my)
+        tenth = -W_SUR * sur - W_TRISK * tri_risk - self.sur_cost(sur_pm)
         # 次のターンの ATTACK: 相手の三角形の隣の固まりは、まとめて消される(ATKR_FREE 体を超える分)
         exposed = 0
         if with_risk and W_ATKR > 0:
