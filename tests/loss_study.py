@@ -38,8 +38,22 @@ TS = (5, 8, 10, 12, 15, 20)
 PHASES = ((1, 10), (11, 20), (21, 200))
 
 
-def ranks(path):
-    """ログの agents 行から (自分の席, {席: 順位})。"""
+def seat_of(path, name):
+    """(v10)シミュレーターのログ(agents 行が「0 A」「1 B」)で、名前が name の席。無ければ None。"""
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            m = re.match(r"\s+(\d) (\S+)\s*$", line)
+            if m and m.group(2) == name:
+                return int(m.group(1))
+            if line.startswith("frame"):
+                break
+    return None
+
+
+def ranks(path, me_name=None):
+    """ログの agents 行から (自分の席, {席: 順位})。me_name(v10): シミュレーターのログで自分の名前(A / B)。"""
+    if me_name:
+        return seat_of(path, me_name), {}
     me, rk = None, {}
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
@@ -198,6 +212,7 @@ def main():
     ap.add_argument("--glob", default="battle_v7_*.log")
     ap.add_argument("--games", action="store_true", help="負けた試合を 1 行ずつも出す")
     ap.add_argument("--boards", action="store_true", help="盤面から ATTACK の構え・機会も数える(log_replay --dump)")
+    ap.add_argument("--me-name", default="", help="(v10)シミュレーターのログで自分の名前(tests/evaluate.py の自分は A)")
     args = ap.parse_args()
     simlib.check_wsl()
     paths = expand(args.paths or [simlib.logs_dir()], args.glob)
@@ -211,7 +226,7 @@ def main():
     gs = []
     for f, ps in by.items():
         path = path_of.get(f, f)
-        me, rk = ranks(path)
+        me, rk = ranks(path, args.me_name)
         if me is None or me not in ps or (1 - me) not in ps:
             continue
         g = game(ps[me], ps[1 - me], path)

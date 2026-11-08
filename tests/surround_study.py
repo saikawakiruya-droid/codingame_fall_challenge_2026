@@ -150,6 +150,7 @@ def main():
     ap.add_argument("--scale", type=int, default=12, help="予測を作る時の TIME_SCALE(既定 12 = CodinGame 相当)")
     ap.add_argument("--examples", type=int, default=5, help="分類ごとに出す例の数(失った数の多い順)")
     ap.add_argument("--csv", default="", help="1 件 1 行の結果を保存するファイル")
+    ap.add_argument("--me-name", default="", help="シミュレーターのログで自分の名前(tests/evaluate.py の自分は A)。席はログごとに決める")
     ap.add_argument("--features", action="store_true",
                     help="相手が囲める家すべての特徴と、実際に囲まれた割合(相手のモデルの材料)")
     args = ap.parse_args()
@@ -158,7 +159,19 @@ def main():
     if not paths:
         sys.exit("ログが無い")
     exe = build(args.bot)
-    rows = run(exe, paths, args.player, args.scale, args.features)
+    if args.me_name:  # シミュレーターのログ: 自分の名前の席ごとに分けて回す
+        from loss_study import seat_of
+        by = {0: [], 1: []}
+        for p in paths:
+            s = seat_of(p, args.me_name)
+            if s is not None:
+                by[s].append(p)
+        rows = []
+        for seat, ps in by.items():
+            if ps:
+                rows += run(exe, ps, seat, args.scale, args.features)
+    else:
+        rows = run(exe, paths, args.player, args.scale, args.features)
     if args.csv:
         os.makedirs(os.path.dirname(os.path.abspath(args.csv)), exist_ok=True)
         with open(args.csv, "w", newline="", encoding="utf-8") as f:
