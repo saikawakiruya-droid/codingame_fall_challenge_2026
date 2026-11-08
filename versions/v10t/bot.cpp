@@ -29,9 +29,10 @@
 // (v10t) v8 still timed out once in 109 ranked games, and v7 in 5 of 348 (not 2: the 3 games in seat 0 were missed).
 // All 6 came in the burst of games just after a submit (v7's 5 within 12 minutes), on light boards that replay in
 // 38ms, and the bot's own clock never passes 39ms on CodinGame: the delay is the machine's, outside the bot. v10t
-// watches for it: a gap of STALL_US or more between two evaluations means the process was stopped. Then the turn's
-// hard limit, and for STALL_TURNS turns also the budget, are lowered by that gap (at most STALL_CAP_US). Without such
-// a gap nothing changes (v8's play and time). Marked (v10t); TIME_LOG also prints stall_us and stall_cut.
+// watches for it: a gap of STALL_US (7ms) or more between two evaluations means the process was stopped. Then the
+// turn's hard limit, and for STALL_TURNS turns also the budget, are lowered by the gap minus STALL_US (at most
+// STALL_CAP_US). Without such a gap nothing changes (v8's play and time). Marked (v10t); TIME_LOG also prints stall_us
+// and stall_cut.
 // (v5) CodinGame compiles C++ without optimization flags: this pragma makes the bot about 2.2x faster there
 // (measured with TIME_LOG in a test game: 800 -> 1,800 evaluations in a 30ms turn)
 #pragma GCC optimize("O3")
@@ -163,13 +164,15 @@ static bool pastHard() {
     return true;
 }
 
-// (v10t) busy-machine guard. An evaluation takes about 10us on CodinGame, so a gap of STALL_US (2ms) or more between
-// two of them means the process was stopped (the machine is busy). The same kind of delay can also come before the
-// turn's first input line is read or after the output, where the bot's clock cannot see it, so the turn's hard limit is
-// lowered by the gap at once, and the next STALL_TURNS turns start with the budget and the hard limit lowered by the
-// longest gap seen (at most STALL_CAP_US; scaled by TIME_SCALE like the budget). Turn 1 is not watched (1000ms limit,
-// cold start). Normal turns never see such a gap, so their play and time stay v8's
-static int STALL_US = 2000;
+// (v10t) busy-machine guard. An evaluation takes about 10us on CodinGame, so a long gap between two of them means the
+// process was stopped (the machine is busy). The same kind of delay can also come before the turn's first input line is
+// read or after the output, where the bot's clock cannot see it. v8 ends a turn at about 39ms, which leaves 11ms for
+// such delays; a gap G of STALL_US (7ms) or more is taken as a warning that a delay of about G may come, so the turn's
+// hard limit is lowered at once by G - STALL_US (ending the turn at about 49 - G ms), and the next STALL_TURNS turns
+// start with the budget and the hard limit lowered by the same amount for the longest gap seen (at most STALL_CAP_US;
+// scaled by TIME_SCALE like the budget). Turn 1 is not watched (1000ms limit, cold start). Normal turns never see such
+// a gap (0 in the CodinGame test games), so their play and time stay v8's
+static int STALL_US = 7000;
 static int STALL_TURNS = 10;
 static int STALL_CAP_US = 12000;
 static bool STALL_ON = false;                       // watch this turn (turn 2 on)
@@ -179,7 +182,7 @@ static long long STALL_MAX = 0;                     // the longest gap of this t
 static long long STALL_CUT = 0;                     // us taken off this turn's hard limit
 static long long STALL_MEM = 0;                     // the longest gap of the recent turns (us)
 static int STALL_AGE = 1 << 20;                     // turns since the last gap
-static long long stallCut(long long gap) { return min<long long>(STALL_CAP_US, gap) * TIME_SCALE / 100; }
+static long long stallCut(long long gap) { return min<long long>(STALL_CAP_US, max(0LL, gap - STALL_US)) * TIME_SCALE / 100; }
 static bool pastHardEval() {  // pastHard() after an evaluation of step 7, also watching the gap since the last one
     auto now = chrono::steady_clock::now();
     long long gap = chrono::duration_cast<chrono::microseconds>(now - LAST_EVAL).count();
