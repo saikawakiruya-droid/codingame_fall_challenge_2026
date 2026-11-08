@@ -57,7 +57,7 @@ def ranks(path, me_name=None):
     me, rk = None, {}
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
-            m = re.match(r"\s+(\d) (\S+) \((me, )?agent_id \d+(?:, rank (\d+))?", line)
+            m = re.match(r"\s+(\d) (\S+) \((me, )?agent_id -?\d+(?:, rank (\d+))?", line)
             if m:
                 p = int(m.group(1))
                 if m.group(3):
