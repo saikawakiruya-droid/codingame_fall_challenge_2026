@@ -1,4 +1,4 @@
-// Fall Challenge 2026 bot v10 (submitted language: C++).
+// Fall Challenge 2026 bot v10 (submitted language: C++). v10 = v8 + W_SUR priced by real surround rates (see (v10)) + v10t's busy-machine guard (time only, see (v10t)).
 // bot.py is the same logic in Python, kept as the readable reference:
 // every function and numbered step below matches the same one in bot.py.
 //
@@ -26,6 +26,13 @@
 // limit HARD_MS (42ms from the first input line) checked after every evaluation; the clock starts when the turn's
 // first input line arrives (v7: after the whole input), no prediction gets a deadline past the turn's, and the
 // budget is SEARCH_MS 38 (was 40). TIME_LOG (FC_TIME_LOG) also prints over_us and hard_cuts.
+// (v10t) v8 still timed out once in 109 ranked games, and v7 in 5 of 348 (not 2: the 3 games in seat 0 were missed).
+// All 6 came in the burst of games just after a submit (v7's 5 within 12 minutes), on light boards that replay in
+// 38ms, and the bot's own clock never passes 39ms on CodinGame: the delay is the machine's, outside the bot. v10t
+// watches for it: a gap of STALL_US (7ms) or more between two evaluations means the process was stopped. Then the
+// turn's hard limit, and for STALL_TURNS turns also the budget, are lowered by the gap minus STALL_US (at most
+// STALL_CAP_US). Without such a gap nothing changes (v8's play and time). Marked (v10t); TIME_LOG also prints stall_us
+// and stall_cut.
 // (v10) v8 with W_SUR priced by how often Gold players really surround such a house. In v7/v8's Gold ranked games
 // (tests/surround_study.py), 88% of the units we lost to surrounding were not in the predictions (the level-k enemy
 // plans with our own logic and does not go for surrounds), but every one of them was flagged by W_SUR (Hall's
@@ -175,6 +182,40 @@ static bool pastHard() {
     if (chrono::steady_clock::now() < HARD_DEADLINE) return false;
     HARD_CUTS++;
     return true;
+}
+
+// (v10t) busy-machine guard. An evaluation takes about 10us on CodinGame, so a long gap between two of them means the
+// process was stopped (the machine is busy). The same kind of delay can also come before the turn's first input line is
+// read or after the output, where the bot's clock cannot see it. v8 ends a turn at about 39ms, which leaves 11ms for
+// such delays; a gap G of STALL_US (7ms) or more is taken as a warning that a delay of about G may come, so the turn's
+// hard limit is lowered at once by G - STALL_US (ending the turn at about 49 - G ms), and the next STALL_TURNS turns
+// start with the budget and the hard limit lowered by the same amount for the longest gap seen (at most STALL_CAP_US;
+// scaled by TIME_SCALE like the budget). Turn 1 is not watched (1000ms limit, cold start). Normal turns never see such
+// a gap (0 in the CodinGame test games), so their play and time stay v8's
+static int STALL_US = 7000;
+static int STALL_TURNS = 10;
+static int STALL_CAP_US = 12000;
+static bool STALL_ON = false;                       // watch this turn (turn 2 on)
+static chrono::steady_clock::time_point LAST_EVAL;  // the last evaluation (reset when step 7 starts)
+static chrono::steady_clock::time_point HARD_BASE;  // the hard limit before any cut
+static long long STALL_MAX = 0;                     // the longest gap of this turn (us)
+static long long STALL_CUT = 0;                     // us taken off this turn's hard limit
+static long long STALL_MEM = 0;                     // the longest gap of the recent turns (us)
+static int STALL_AGE = 1 << 20;                     // turns since the last gap
+static long long stallCut(long long gap) { return min<long long>(STALL_CAP_US, max(0LL, gap - STALL_US)) * TIME_SCALE / 100; }
+static bool pastHardEval() {  // pastHard() after an evaluation of step 7, also watching the gap since the last one
+    auto now = chrono::steady_clock::now();
+    long long gap = chrono::duration_cast<chrono::microseconds>(now - LAST_EVAL).count();
+    LAST_EVAL = now;
+    if (STALL_ON && gap >= STALL_US) {
+        STALL_MAX = max(STALL_MAX, gap);
+        long long c = stallCut(gap);
+        if (c > STALL_CUT) {
+            STALL_CUT = c;
+            HARD_DEADLINE = HARD_BASE - chrono::microseconds(c);
+        }
+    }
+    return pastHard();
 }
 
 struct Game {
@@ -1390,6 +1431,7 @@ struct Game {
 
     void step7Refine(chrono::steady_clock::time_point deadline) {
         groupPreds();
+        LAST_EVAL = chrono::steady_clock::now();  // (v10t) the gaps are measured between evaluations of step 7 only
         long long cur = sweep(deadline);
         // then, until the time is up: change 2 or 3 units at once (moves that only pay off together,
         // like holding all the neighbors of a corner); keep the change if the score goes up
@@ -1398,7 +1440,7 @@ struct Game {
         int iter = 0;
         while (true) {
             if ((iter++ & 15) == 0 && chrono::steady_clock::now() >= deadline) break;
-            if (pastHard()) break;  // (v8) the hard limit of the turn, every try
+            if (pastHardEval()) break;  // (v8) the hard limit of the turn, every try ((v10t) and the gap)
             int k = 2 + (int)(rng() % 2);
             vector<pair<int, int>> undo;
             for (int j = 0; j < k; j++) {
@@ -1439,7 +1481,7 @@ struct Game {
                 bool late = false;
                 for (int v : opts) {
                     if (v == keep) continue;
-                    if (pastHard()) {  // (v8) the hard limit of the turn, after every evaluation
+                    if (pastHardEval()) {  // (v8) the hard limit of the turn, after every evaluation ((v10t) and the gap)
                         late = true;
                         break;
                     }
@@ -1467,7 +1509,7 @@ struct Game {
                 bool late = false;
                 for (int c = 0; c < 3; c++) {
                     if (c == keep) continue;
-                    if (pastHard()) {  // (v8) the hard limit of the turn, also for the SPAWN corners
+                    if (pastHardEval()) {  // (v8) the hard limit of the turn, also for the SPAWN corners ((v10t) and the gap)
                         late = true;
                         break;
                     }
@@ -1600,6 +1642,9 @@ int main(int argc, char **argv) {
                                 {"PRED_DEPTH", &PRED_DEPTH}, {"DEPTH_AUTO", &DEPTH_AUTO}, {"DEPTH3_EVALS", &DEPTH3_EVALS}, {"SAFE_DIST", &SAFE_DIST}, {"CHECK_EVAL", &CHECK_EVAL}, {"ATKR_PRED", &ATKR_PRED}, {"FAST_EVAL", &FAST_EVAL}, {"WP0", &WP0}, {"WP1", &WP1}, {"WP2", &WP2},
                                 {"HARD_MS", &HARD_MS}, {"ATK_THREAT", &ATK_THREAT}, {"ATK_DISARM", &ATK_DISARM}, {"W_SUR", &W_SUR}, {"SUR_SPAWN", &SUR_SPAWN}, {"W_TRISK", &W_TRISK}, {"ATKR_FREE", &ATKR_FREE},
                                 {"SUR_MODE", &SUR_MODE}, {"SUR_SCALE", &SUR_SCALE}};
+    knobs["STALL_US"] = &STALL_US;  // (v10t)
+    knobs["STALL_TURNS"] = &STALL_TURNS;
+    knobs["STALL_CAP_US"] = &STALL_CAP_US;
     for (int i = 1; i < argc; i++) {
         string a = argv[i];
         size_t eq = a.find('=');
@@ -1623,6 +1668,13 @@ int main(int argc, char **argv) {
         // margin is not scaled by TIME_SCALE: it is for wall-clock delays, which do not shrink with the compute
         HARD_DEADLINE = start + chrono::microseconds(budget + (long long)(HARD_MS - SEARCH_MS) * 1000);
         HARD_CUTS = 0;
+        // (v10t) a gap in the recent turns lowers the budget and the hard limit of this turn from the start
+        STALL_ON = turn >= 2;
+        STALL_MAX = 0;
+        HARD_BASE = HARD_DEADLINE;
+        STALL_CUT = STALL_ON && STALL_AGE < STALL_TURNS ? stallCut(STALL_MEM) : 0;
+        budget -= STALL_CUT;
+        HARD_DEADLINE = HARD_BASE - chrono::microseconds(STALL_CUT);
         // 0-7. predict the enemy (step 0, inside planSide), then plan our turn
         Game g = planSide(in, turn, false, depth, start + chrono::microseconds(budget));
         if (turn == 1 && DEPTH_AUTO) {
@@ -1636,11 +1688,18 @@ int main(int argc, char **argv) {
         for (size_t i = 0; i < cmds.size(); i++) out += (i ? ";" : "") + cmds[i];
         auto end = chrono::steady_clock::now();  // (v8) TIME_LOG: the time the output is written
         cout << (out.empty() ? "WAIT" : out) << endl;
+        // (v10t) remember the longest gap of this turn for the next STALL_TURNS turns
+        if (STALL_MAX >= STALL_US) {
+            STALL_MEM = STALL_AGE < STALL_TURNS ? max(STALL_MEM, STALL_MAX) : STALL_MAX;
+            STALL_AGE = 0;
+        } else if (STALL_AGE < (1 << 20)) {
+            STALL_AGE++;
+        }
         if (TIME_LOG) {
             auto plan = chrono::duration_cast<chrono::milliseconds>(end - start).count();
             // (v8) over_us: how far past the deadline the output was written (negative: before it)
             long long over = chrono::duration_cast<chrono::microseconds>(end - start).count() - budget;
-            cerr << "turn " << turn << " ms " << plan << " units " << g.units.size() << " evals " << g.evalCount << " plan_us " << T_PLAN << " refine_us " << T_REFINE << " plans " << N_PLAN << " over_us " << over << " hard_cuts " << HARD_CUTS << endl;
+            cerr << "turn " << turn << " ms " << plan << " units " << g.units.size() << " evals " << g.evalCount << " plan_us " << T_PLAN << " refine_us " << T_REFINE << " plans " << N_PLAN << " over_us " << over << " hard_cuts " << HARD_CUTS << " stall_us " << STALL_MAX << " stall_cut " << STALL_CUT << endl;  // (v10t)
             T_PLAN = T_REFINE = N_PLAN = 0;
         }
     }
