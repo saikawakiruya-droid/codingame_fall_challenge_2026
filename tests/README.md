@@ -22,6 +22,7 @@ bot のテストは、すべてこのリポジトリのスクリプトを実行�
 | 総当たり | 全 bot(v1、v2、まね bot 3、練習相手 12 の 17 個。`--add v3` で追加)どうしの勝率表・順位表 | `python tests/round_robin.py [--league 2] [-n 20]` | `logs/round_robin/L<リーグ>_s<seed>n<数>/`(組ごとの CSV と `summary.md`) |
 | **標準評価** | 新しいバージョンを、決まった相手・seed・試合数・リーグで前のバージョンと同じ物差しで測る | `python tests/evaluate.py v3`(下を参照) | `reports/eval/`(Markdown・CSV・`history.csv`) |
 | 負けの診断 | CodinGame のログ(ランキング戦など)で、負けがいつ・何で決まったか(ユニット差・三角形差の推移、囲み・ATTACK で失った数の区間別、序盤で離された / 後で崩れた の型、相手の順位の帯別、相手の ADD_PATH)。`--boards` で ATTACK の構え・機会・撃った割合も(v9 の診断) | `python tests/loss_study.py --glob "battle_v7_*.log" [--boards] [--games]` | 画面 |
+| **囲まれて失ったユニットの診断**(v10〜) | 自分のユニットが囲まれて消えた手番を 1 つずつ再生し、その盤面で bot の予測(深さ 2、既定は CodinGame 相当の計算量)を作り直して、(a) 予測で見えていた / (b) 見えていなかった / (c) 逃げ道なし に分ける。`--features` で、相手が囲める家(ホールの条件)が実際に囲まれる割合を盤面の特徴ごとに(v10 の `SUR_P` の元) | `python tests/surround_study.py --glob "battle_v8_*.log" [--bot v8] [--features] [--csv FILE]`。シミュレーターのログは `--me-name A`(`loss_study.py` も同じ) | 画面(`--csv` で 1 件 1 行) |
 | 重みの比べ方 | 1つの bot の設定(`NAME=VALUE` の引数)をいくつか、同じ相手・seed で順番に回して 1つの表にする(試作の途中用。標準評価の代わりではない) | `python tests/sweep.py current --cfg base= --cfg "sur4=W_SUR=4" --only v5,v4 [--league 3] [-n 50] [--cg-compute]` | `logs/sweep/<名前>_<条件>_<日時>/summary.md`(と設定・相手ごとの CSV、写した bot のソース) |
 | CodinGame のテストゲーム | 本物のサーバーで、ボスや他のプレイヤーと対戦する | `python tests/cg_test.py v3 --opponent boss`(下を参照) | `logs/test_<game_id>_<bot名>.log` |
 | ランキング戦のログの取得 | 提出した bot のランキング戦のログを集める(テストゲームの回数を使わない) | `python tools/fetch_battles.py`(取得する提出は中の `SUBS` で指定。スクリプトのあるチェックアウトの `logs/` に書くので、メインの作業フォルダで実行する) | `logs/battle_<版>_<game_id>.log`、`logs/battles_index.json` |
@@ -122,6 +123,7 @@ python tests/log_stats.py --glob "battle_v4_*.log" --agent 6849502 --player me -
 | `timeout_study.py` | 自分の時間切れの試合の一覧と、全ターンの分布との比べ |
 | `board_study.py` | 盤面の特徴と勝ち負けの関係 |
 | `sweep.py` | 重みの比べ方(設定を順番に回して 1つの表に) |
+| `surround_study.py`・`surround_diag.cpp` | 囲まれて失ったユニットの診断(`surround_diag.cpp` はシミュレーターのエンジンと bot のソースを `#include` し、手番ごとに予測を作り直す。bot のソースは変えない) |
 | `loss_study.py` | 負けの診断(いつ・何で負けが決まったか、ATTACK の構えと機会) |
 | `log_stats.py` | ログ分析 |
 | `mimic_compare.py` | まね bot の一致率(`sparring/tests/mimic_compare.cpp` をビルドして動かす) |

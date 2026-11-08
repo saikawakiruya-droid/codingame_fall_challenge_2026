@@ -1,4 +1,18 @@
-"""Fall Challenge 2026 bot v8(読む用の Python 版)。
+"""Fall Challenge 2026 bot v10(読む用の Python 版)。v10 = v8 + W_SUR を実際に囲まれる割合で(v10)+ v10t の混んだマシンへの備え(時間だけ。(v10t) の所)。
+
+v10: v8 と同じ手順で、W_SUR(相手がこのターンに実際に囲める家にいるユニット)の重みを「Gold のプレイヤーが実際に囲む割合」で
+  付け直した。v7・v8 の Gold のランキング戦(tests/surround_study.py)で、囲まれて失ったユニットの 88% は予測の外
+  (予測の相手は自分と同じ考え方で動くので、わざと囲みに来ない)だったが、どれも W_SUR(ホールの条件)は数えていた。
+  ただし W_SUR は 1 体 1 点だけ(予測の重みを合わせると、失う見込み約 2% 分)。W_SUR が数えた家のうち、Gold のプレイヤーが
+  実際に囲んだのは 8%(相手に余りがなく、まだ上回っていない隣が 3 つ以上なら 2%、余りがあって全部の隣を上回っていれば 29%)。
+  SUR_MODE 1 では、その家のユニットをその割合(SUR_P)で失うものとして数える: W_LOSS ×(全部の盤面の重みの合計)× 割合
+
+v10t: v8 もランキング戦 109 試合のうち 1 試合で時間切れした(v7 は 2 ではなく 5 / 348。座席 0 の 3 試合が数えられていなかった)。
+  6 試合とも提出直後のまとまった試合の中で起き(v7 の 5 試合は 12 分の間)、盤面は軽く(再生すると 38ms)、
+  CodinGame での bot の中の時間は 39ms を超えない。遅れは bot の外の、マシンの側のもの。v10t はそれを見張る:
+  手順 7 の 2 回の評価の間が STALL_US(7ms)以上あいたら、プロセスが止められていた(マシンが混んでいる)とみて、
+  そのターンの絶対の締め切りを「間 - STALL_US」だけ早め、続く STALL_TURNS ターンは持ち時間と絶対の締め切りを、見えた一番長い間の
+  同じ分(最大 STALL_CAP_US)だけ減らして始める。そういう間が無ければ何も変わらない(v8 と同じ手・同じ時間)
 
 v8: v7 と同じ手で、時間を安全にした(v7 は Gold のランキング戦 293 試合のうち 2 試合で時間切れ。ターン 9 と 12)。
   v7 は手順 7 の探索で、時計を 8 体ごと・16 回ごとにしか見ず、SPAWN の角の探索・手順 1〜6 では見ていなかったので、
@@ -85,6 +99,9 @@ CAP_THREAT = 1      # 1: 角に送る数を、隣にいる相手の数にも合�
 W_DIST = 1          # ユニットと、計画した目的地との距離 1歩ごと(v5 で 2 → 1)
 SEARCH_MS = 38      # 手順 7 の持ち時間(ターンの始めから。v5 で 30 → 40、v8 で 40 → 38)
 HARD_MS = 42        # (v8)ターンの絶対の締め切り(最初の入力の行から)。1 回評価するごとに見る
+STALL_US = 7000     # (v10t)手順 7 の 2 回の評価の間がこれ以上あいたら、マシンが混んでいるとみる(µs)
+STALL_TURNS = 10    # (v10t)見えた間で持ち時間を減らし続けるターン数
+STALL_CAP_US = 12000  # (v10t)減らすのは最大でこれだけ(µs。TIME_SCALE で縮める)
 TIME_SCALE = 100    # 手元のテスト用: 持ち時間の %(C++ 版の TIME_SCALE。12 で CodinGame 相当の計算量)
 PRED_SHARE = 30     # 持ち時間のうち、相手の予測に使う割合(%)
 W_UNSAFE = 0        # (G-24)相手がどう動いても囲まれうる家にいるユニット1体(試したが弱くなったので 0)
@@ -106,6 +123,18 @@ W_SUR = 10          # 相手がこのターンに実際に囲める家にいる�
 SUR_SPAWN = 1       # W_SUR・W_TRISK で、相手の三角形からの SPAWN も数える(三角形1つにつき角のどれか1つに1体)
 W_TRISK = 0         # 持っている三角形で、3つの角すべてを相手がこのターンに上回れるもの1つ(op_reach。5・20 を試して良くならず 0)
 ATKR_FREE = 2       # W_ATKR で数えるのは、相手が ATTACK できる家で、この数を超える1体ごと
+# (v10)SUR_MODE 0: v7 の W_SUR(1体 W_SUR の 0.1 点)。1: 相手が囲める家のユニットを、割合 SUR_P(‰)× SUR_SCALE / 100 で
+# 失うものとして数える。割合は、ホールの条件の余り(相手の SPAWN 無しで、隣のどの組でも余る相手のユニットの最小。
+# 負なら SPAWN が要る)と、相手がまだ上回っていない隣の数で決める。W_SUR > 0 は必要(W_SUR = 0 なら両方とも数えない)
+SUR_MODE = 1
+SUR_SCALE = 100
+SUR_P = [
+    # まだ上回っていない隣: 0、1、2、3 以上        (v7・v8 の Gold のランキング戦: 50,011 軒、囲まれた 4,114 軒)
+    [10, 10, 10, 10],    # 余り < 0(SPAWN が要る): 0.8%
+    [190, 70, 50, 20],   # 余り 0
+    [230, 120, 90, 40],  # 余り 1〜2
+    [290, 190, 120, 70],  # 余り 3 以上
+]
 
 
 class Tri:
@@ -159,6 +188,34 @@ hard_deadline = float("inf")
 def past_hard():
     """(v8)ターンの絶対の締め切りを過ぎたか"""
     return time.perf_counter() >= hard_deadline
+
+
+# (v10t)混んだマシンへの備え。評価 1 回は CodinGame で 10µs くらいなので、手順 7 の 2 回の評価の間が長くあいたら、プロセスが
+# 止められていた(マシンが混んでいる)とみる。同じ遅れは、最初の入力の行を読む前や出力の後にも起こりうる(bot の時計には見えない)。
+# v8 はターンを 39ms くらいで終えるので、そういう遅れに 11ms の余裕がある。STALL_US(7ms)以上の間 G が見えたら、G くらいの遅れが
+# 来うるとみて、そのターンの絶対の締め切りを G - STALL_US だけすぐ早め(ターンは 49 - G ms くらいで終わる)、続く STALL_TURNS ターンは
+# 持ち時間と絶対の締め切りを、見えた一番長い間について同じ分(最大 STALL_CAP_US。持ち時間と同じく TIME_SCALE で縮める)だけ減らして始める。
+# 1 ターン目は見ない(制限 1000ms、起動直後)。普通のターンにはそういう間が無い(CodinGame のテストゲームで 0)ので、手も時間も v8 のまま
+stall = {"on": False, "last": 0.0, "base": float("inf"), "max_us": 0, "cut_us": 0, "mem_us": 0, "age": 1 << 20}
+
+
+def stall_cut(gap_us):
+    return min(STALL_CAP_US, max(0, gap_us - STALL_US)) * TIME_SCALE // 100
+
+
+def past_hard_eval():
+    """(v10t)手順 7 の評価の後の past_hard()。前の評価からの間も見る"""
+    global hard_deadline
+    now = time.perf_counter()
+    gap = int((now - stall["last"]) * 1e6)
+    stall["last"] = now
+    if stall["on"] and gap >= STALL_US:
+        stall["max_us"] = max(stall["max_us"], gap)
+        c = stall_cut(gap)
+        if c > stall["cut_us"]:
+            stall["cut_us"] = c
+            hard_deadline = stall["base"] - c / 1e6
+    return past_hard()
 
 
 class Game:
@@ -749,6 +806,8 @@ class Game:
             my[self.tris[i].c[self.spawn_at[k]]] += 1
         op = [0 if self.attacked[h] else self.ou[h] for h in range(n)]
         self.eval_count += 1
+        # (v10)全部の盤面の重みの合計(W_SUR の SUR_MODE 1 で、失う見込みを全部の盤面の分として数える)
+        self.wsum_preds = 10 + sum(w for w, _ in self.preds)
         # (v7)0.1 点単位の盤面の項(tenth)は、相手が動かない盤面(重み 10)だけで数えるので、s * 10 の横にそのまま足す
         s, tenth = self.eval_with(my, op, True)
         if not self.preds:
@@ -783,6 +842,36 @@ class Game:
             if have < sum(need[i] for i in idx):
                 return False
         return True
+
+    def sur_chance(self, h, my):
+        """(v10)相手がこのターンに家 h の自分のユニットを実際に囲む割合(‰、SUR_P)。囲めないなら 0(surroundable と
+        同じホールの条件)。囲めるなら、SPAWN 無しの余りと、まだ上回っていない隣の数で決める"""
+        nb = self.adj[h]
+        if not nb or len(nb) > 12:
+            return 0
+        need = [my[v] + 1 for v in nb]
+        if any(self.op_reach[v] < need[i] for i, v in enumerate(nb)):
+            return 0
+        missing = sum(1 for v in nb if not self.op0[v] > my[v])
+        k = len(nb)
+        slack = INF
+        for m in range(1, 1 << k):
+            idx = [i for i in range(k) if m >> i & 1]
+            srcs = set()
+            for i in idx:
+                srcs |= self.src[nb[i]]
+            have = sum(self.op0[w] for w in srcs)
+            nd = sum(need[i] for i in idx)
+            if have + sum(self.spawn_op[nb[i]] for i in idx) < nd:
+                return 0
+            slack = min(slack, have - nd)
+        a = 0 if slack < 0 else 1 if slack == 0 else 2 if slack <= 2 else 3
+        return SUR_P[a][min(missing, 3)]
+
+    def sur_cost(self, per_mille):
+        """(v10)sur_chance のユニットの損(0.1 点単位、重みを合計した盤面の物差し): 相手が動かない盤面と予測した盤面の
+        すべてで、その割合で失う(W_LOSS × 重みの合計)"""
+        return per_mille * W_LOSS * self.wsum_preds * SUR_SCALE // 100000
 
     def eval_with(self, my, op, with_risk, atk=None):
         """自分のユニットが my、相手のユニットが op の位置でターンを終えた時の (点数, 0.1 点単位の項)。
@@ -879,13 +968,18 @@ class Game:
                     continue
                 if not any(my[v] >= self.worst[v] for v in self.adj[h]):
                     unsafe += my[h]
-        # (v7)相手がこのターンに実際に囲めるユニット
+        # (v7)相手がこのターンに実際に囲めるユニット((v10)SUR_MODE 1: それぞれ割合 sur_chance で)
         sur = 0
+        sur_pm = 0
         if with_risk and W_SUR > 0:
             for h in range(n):
-                if my2[h] > 0 and self.surroundable(h, my):
-                    sur += my2[h]
-        tenth = -W_SUR * sur - W_TRISK * tri_risk
+                if my2[h] > 0:
+                    if SUR_MODE == 0:
+                        if self.surroundable(h, my):
+                            sur += my2[h]
+                    else:
+                        sur_pm += my2[h] * self.sur_chance(h, my)
+        tenth = -W_SUR * sur - W_TRISK * tri_risk - self.sur_cost(sur_pm)
         # 次のターンの ATTACK: 相手の三角形の隣の固まりは、まとめて消される(ATKR_FREE 体を超える分)
         exposed = 0
         if with_risk and W_ATKR > 0:
@@ -929,6 +1023,7 @@ class Game:
     def step7_refine(self, deadline):
         """まず1体ずつの変更(sweep)、そのあと時間いっぱい、2〜3体を同時に変える(一緒に動いた時だけ得になる手、
         たとえば角の隣の家をすべて押さえる手)。点数が上がれば採用する"""
+        stall["last"] = time.perf_counter()  # (v10t)間を測るのは手順 7 の評価の間だけ
         cur = self.sweep(deadline)
         if not self.units:
             return
@@ -937,7 +1032,7 @@ class Game:
         while True:
             if it % 16 == 0 and time.perf_counter() >= deadline:
                 break
-            if past_hard():  # (v8) 絶対の締め切りは毎回見る
+            if past_hard_eval():  # (v8) 絶対の締め切りは毎回見る((v10t) と、評価の間)
                 break
             it += 1
             k = 2 + rng.randrange(2)
@@ -975,7 +1070,7 @@ class Game:
                 for v in [u.from_] + self.adj[u.from_]:
                     if v == keep:
                         continue
-                    if past_hard():  # (v8) 絶対の締め切りは 1 回評価するごとに見る
+                    if past_hard_eval():  # (v8) 絶対の締め切りは 1 回評価するごとに見る((v10t) と、評価の間)
                         late = True
                         break
                     u.at = v
@@ -1000,7 +1095,7 @@ class Game:
                 for c in range(3):
                     if c == keep:
                         continue
-                    if past_hard():  # (v8) SPAWN の角でも絶対の締め切りを見る
+                    if past_hard_eval():  # (v8) SPAWN の角でも絶対の締め切りを見る((v10t) と、評価の間)
                         late = True
                         break
                     self.spawn_at[k] = c
@@ -1089,6 +1184,13 @@ def main():
         # (v8) 絶対の締め切り: 持ち時間の後に HARD_MS - SEARCH_MS(この余裕は TIME_SCALE で縮めない。実時間の遅れのためなので)
         global hard_deadline
         hard_deadline = start + budget + (HARD_MS - SEARCH_MS) / 1000
+        # (v10t)最近のターンに間が見えていたら、このターンの持ち時間と絶対の締め切りを始めから減らす
+        stall["on"] = turn >= 2
+        stall["max_us"] = 0
+        stall["base"] = hard_deadline
+        stall["cut_us"] = stall_cut(stall["mem_us"]) if stall["on"] and stall["age"] < STALL_TURNS else 0
+        budget -= stall["cut_us"] / 1e6
+        hard_deadline = stall["base"] - stall["cut_us"] / 1e6
         # 0〜7. 相手の動きを予測して(手順 0 は plan_side の中)、こちらのターンを計画する
         g = plan_side(inp, turn, False, depth, start + budget)
         if turn == 1 and DEPTH_AUTO:
@@ -1097,6 +1199,12 @@ def main():
             depth = 3 if est >= DEPTH3_EVALS else 2
         cmds = g.step8_commands()
         print(";".join(cmds) if cmds else "WAIT", flush=True)
+        # (v10t)このターンの一番長い間を、続く STALL_TURNS ターンのために覚える
+        if stall["max_us"] >= STALL_US:
+            stall["mem_us"] = max(stall["mem_us"], stall["max_us"]) if stall["age"] < STALL_TURNS else stall["max_us"]
+            stall["age"] = 0
+        elif stall["age"] < (1 << 20):
+            stall["age"] += 1
 
 
 if __name__ == "__main__":
