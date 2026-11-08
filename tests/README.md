@@ -26,6 +26,7 @@ bot のテストは、すべてこのリポジトリのスクリプトを実行�
 | CodinGame のテストゲーム | 本物のサーバーで、ボスや他のプレイヤーと対戦する | `python tests/cg_test.py v3 --opponent boss`(下を参照) | `logs/test_<game_id>_<bot名>.log` |
 | ランキング戦のログの取得 | 提出した bot のランキング戦のログを集める(テストゲームの回数を使わない) | `python tools/fetch_battles.py`(取得する提出は中の `SUBS` で指定。スクリプトのあるチェックアウトの `logs/` に書くので、メインの作業フォルダで実行する) | `logs/battle_<版>_<game_id>.log`、`logs/battles_index.json` |
 | **応答時間**(v8〜) | 実際の試合のログの盤面で、bot の 1ターンの応答時間を測る(外から測った ms、bot が測った ms、締め切りを過ぎた時間、遅いターン)。CodinGame と同じ最適化なしのビルドも選べる | `python tests/timing.py v7 --cg-build --limit 80 [--glob "battle_v7_*.log"] [--args "SEARCH_MS=38"]`(下を参照) | `logs/timing/<bot>[_cgb]_<日時>.md` と `.csv`(1ターン1行) |
+| **時間切れの調べ**(v10t〜) | ランキング戦のログから自分が時間切れした試合をすべて探し(座席 0・1 とも)、ターン・座席・ユニット数・直前の SPAWN・時間切れのフレームに残った出力の長さを、同じログの全ターンの分布と並べる | `python tests/timeout_study.py [--glob "battle_v8_*.log"]`(既定: v7 と v8 のランキング戦) | 画面 |
 | ログ分析 | ログ(CodinGame・シミュレーター)を再生し、序盤の取得数・SPAWN・MOVE・1体 MOVE・囲まれた数などを出す(E-21 の指標) | `python tests/log_stats.py [ログ or フォルダ] [--player top\|me\|0\|1\|名前]` | 画面。`--csv` で 1ターン1行 |
 | 盤面の特徴と勝ち負け | ログの各ターン開始時の盤面から局所的な特徴(持っている三角形、取られうる三角形、囲まれうるユニット、ATTACK されうるユニット、取れそうな三角形など)を数え、勝ち負けとの関係(AUC・ロジスティック回帰)と、脅威の当たり具合を出す(v6 の盤面評価の材料) | `python tests/board_study.py [--glob "battle_v5_*.log"] [--out <md>]`(既定: v4 の Gold のランキング戦 + v5 のランキング戦) | 画面(`--out` で Markdown)。盤面は `log_replay --dump` で `logs/board_study/dump.jsonl` |
 
@@ -118,6 +119,7 @@ python tests/log_stats.py --glob "battle_v4_*.log" --agent 6849502 --player me -
 | `cg_test.py` | CodinGame のテストゲーム |
 | `log_replay.cpp` | ログを再生して 1ターン1行の CSV を出す(`log_stats.py` が使う)。`--dump FILE` で各ターン開始時の盤面を JSON 行で出す(`board_study.py` が使う)。`--shadow-stderr FILE` で shadow の bot の標準エラーを出す(`timing.py` が使う) |
 | `timing.py` | 実際のログの盤面での応答時間 |
+| `timeout_study.py` | 自分の時間切れの試合の一覧と、全ターンの分布との比べ |
 | `board_study.py` | 盤面の特徴と勝ち負けの関係 |
 | `sweep.py` | 重みの比べ方(設定を順番に回して 1つの表に) |
 | `loss_study.py` | 負けの診断(いつ・何で負けが決まったか、ATTACK の構えと機会) |
