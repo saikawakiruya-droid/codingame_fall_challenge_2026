@@ -74,10 +74,11 @@ CodinGame Fall Challenge 2026(2026-11-02 18:00 〜 11-09 18:00 日本時間)の�
 | コマンド | できること | ユニットの消費 |
 |---|---|---|
 | `SPAWN a b c` | 角 `a` にユニットを1体出す | なし |
-| `ATTACK a b c target` | 三角形の角のどれかと隣接する家 `target` にいる**相手のユニットを全滅**させる | 3つの角から1体ずつ |
-| `ADD_PATH a b c to` | 角 `a` から家 `to` へ**道をつける** | 3つの角から1体ずつ |
-| `REMOVE_PATH a b c to` | 角 `a` と家 `to` の間の**道を消す** | 3つの角から1体ずつ |
+| `ATTACK a b c target` | 三角形の角のどれかと隣接する家 `target` にいる**相手のユニットを全滅**させる(**Silver 以上**。Bronze では使えない) | 3つの角から1体ずつ |
+| `ADD_PATH a b c to` | 角 `a` から家 `to` へ**道をつける**(**Gold 以上**) | 3つの角から1体ずつ |
+| `REMOVE_PATH a b c to` | 角 `a` と家 `to` の間の**道を消す**(**Gold 以上**) | 3つの角から1体ずつ |
 
+- 同じターンに、持っている三角形の数だけ(三角形1つにつき1回)SPAWN を出せる。**1ターンに複数の SPAWN を出してよい**
 - `a b c` は三角形の3つの角。順番は自由だが、SPAWN は1番目の角に出て、ADD_PATH / REMOVE_PATH は1番目の角から道をつける・消す
 - **使えるのは、ターン開始の時点で自分のものだった三角形だけ**(ソースより。そのターンに取ったばかりの三角形は使えない)
 - ATTACK・ADD_PATH・REMOVE_PATH で消費するユニットは、**そのターンに動いていない**ユニットでなければならない(ソースより)。3つの角すべてに、動いていないユニットが1体以上必要
@@ -142,7 +143,7 @@ house1 house2                                        ← pathCount 行
 triangleCount
 house1 house2 house3 owner meCanCapture opponentCanCapture   ← triangleCount 行
 linkableCount
-house1 house2                                        ← linkableCount 行(つけられる道)
+house1 house2                                        ← linkableCount 行(つけられる道。Gold 以上のみ。それ未満は 0 件)
 ```
 - `owner`: `0` = 自分、`1` = 相手、`-1` = 誰のものでもない
 - `meCanCapture` / `opponentCanCapture`: 今その三角形を取れるなら `1`
@@ -168,17 +169,20 @@ house1 house2                                        ← linkableCount 行(つ�
 
 ## 11. リーグ
 
-Wood はチュートリアルで、上のリーグに行くほど使えるコマンドが増える。**Bronze で全ルールが解禁**される。
+上のリーグに行くほど使えるコマンドが増える。審判プログラムでは、リーグはレベル 1〜4 に分かれている(ソースの `getRequiredLeague()` と、各リーグのルール文で確認済み)。
 
-審判プログラムでは、リーグはレベル1〜4に分かれている(Wood の何番がどのレベルにあたるかは、ソースからは分からない)。
+| リーグ | 審判のレベル | 使えるコマンド |
+|---|---|---|
+| Bronze | 1 | MOVE、SPAWN |
+| Silver | 2 | + ATTACK |
+| **Gold** | 3 | + **ADD_PATH、REMOVE_PATH**、入力に **`linkable`**(つけられる道の一覧)が付く |
+| Legend(があれば) | 4 | Gold と同じ(「There will be no additional rules in higher leagues.」) |
 
-| レベル | 使えるコマンド |
-|---|---|
-| 1 | MOVE、SPAWN |
-| 2 | + ATTACK |
-| 3 以上 | + ADD_PATH、REMOVE_PATH、デバッグ描画(`linkable` の入力もここから) |
-
-今のリーグは **Bronze**(全ルールあり)。API で取れるルール文は Wood 用の文面のままなので注意。
+- **Gold の違いはこれだけ**: マップの大きさ、ユニットの数、ターン数(200)、制限時間(1 ターン目 1000ms、以降 50ms)、勝ち負けの条件は、Bronze から変わらない(ソースでリーグのレベルを見ているのは、コマンドの可否と `linkable` を出すかの 2 か所だけ)
+- Bronze・Silver では、`linkable` の行数は常に 0。使えないコマンドを出すと「Command not available in your league」で却下されるだけで、負けにはならない(Bronze で ATTACK が却下されたのを実際に確認)
+- Gold の ATTACK・ADD_PATH・REMOVE_PATH のコストは、どれも三角形の 3 つの角から 1 体ずつ(ルール文では「各家で 1 ユニット」)。ADD_PATH・REMOVE_PATH の道は、使う三角形の角の 1 つにつながっていること
+- 公式のルール文にある「In Bronze league all rules will be unlocked」は、Wood リーグがある通常版の文面で、このコンテスト(Wood なし)には当てはまらない。API で取れるルール文は、今いるリーグ(Gold なら「In Gold you can now ADD and REMOVE paths.」)に合わせたもの
+- **Gold の相手の実際の使い方**(v4 のランキング戦 172 試合、[reports/2026-11-05_gold_rules_and_commands.md](reports/2026-11-05_gold_rules_and_commands.md)): ATTACK が 66% の試合で出る(1 試合平均 2.6 回、倒すユニットは 9.8 体)。ADD_PATH は 5 試合(3%)・33 回で、長い試合の終盤に出る。**REMOVE_PATH は 0 回**。試合は平均 36 ターンで終わる(200 ターンまで続いたのは 1 試合)
 
 ---
 
@@ -187,6 +191,7 @@ Wood はチュートリアルで、上のリーグに行くほど使えるコマ
 - **持つか、使うか**: 三角形は持っていれば毎ターン1点。使えばユニットや攻撃になるが、点が止まり、取り直すには角を一度空ける手間がかかる
 - **数の勝負**: 家の持ち主はユニット数で決まる。角に何体置くかが守りの強さになる
 - **囲み**: 相手のユニットを、隣の家をすべて押さえて全滅させられる。逆に、深入りした自分のユニットは囲まれやすい
+- **SPAWN は1ターンに何個でも出せる**(三角形1つにつき1回): 持っている三角形からまとめて SPAWN すれば、ユニットを一気に増やせる。Bronze 上位のプレイヤーはこれで1ターン最大17個、1試合23〜134回 SPAWN してユニット数を数倍にしている(v1 は1ターン最大1個)
 - **ATTACK のコスト**: 3体使って相手を1軒分全滅させる。相手が多く集まった家に撃つほど得
 - **道のつけ外し**: 三角形を新しく作る、相手の三角形を消す、相手の進路を断つ、などに使える
 - **80%で即勝ち**: 大差がついたら、残りの三角形を取り切ってゲームを終わらせられる
